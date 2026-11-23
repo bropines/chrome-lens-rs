@@ -81,6 +81,49 @@ a client that advertised gzip and handed back the compressed bytes fails there
 as a protobuf error, which is a confusing way to learn about a
 `Content-Encoding`.
 
+## Searching the web with an image
+
+Visual matches, exact matches, an AI overview, products a tab away — what
+Chrome's "Search with Google Lens" does. None of it is in Lens's response: it
+is Google's results page, addressed by two ids that name an upload. So a search
+is three requests and a URL:
+
+```rust
+use chrome_lens_ocr::{LensClient, ScanOptions, SearchRequest, Selection};
+
+let client = LensClient::new(None);
+let found = client
+    .search_path("photo.jpg", &ScanOptions::default(), SearchRequest::new(Selection::WholeImage))
+    .await?;
+// Open it in the user's own browser.
+println!("{}", found.url);
+
+// AI Mode, with a question:
+let request = SearchRequest::new(Selection::WholeImage).ask("what plant is this?");
+```
+
+`Selection::Region { region, crop }` searches one part, and
+`Selection::Object(id)` one of the things Lens detected (`found.objects`), as
+tapping a dot in Chrome does.
+
+With your own HTTP client, `search` exposes the same steps without I/O:
+`cluster_info_request_body` to [`LENS_CLUSTER_INFO_ENDPOINT`], then
+`SearchSession::from_cluster_info`, `objects_request_body` and `interaction` —
+each posted to `session.crupload_url()` — and the URL on the returned
+`PendingSearch`, to open once the interaction has been answered. The module's
+docs walk through it.
+
+Two things the protocol imposes. The page must open in the **user's own**
+browser: a headless browser, a fresh profile or an app's embedded web view gets
+Google's "unusual traffic" check instead of results. And a session lives about
+half an hour. There is no shopping mode: Google's shopping tab, asked for
+directly, never sees the picture.
+
+The URLs are byte for byte the ones chrome-lens-py builds — a test pins it — and
+the flow was worked out and checked live by chrome-lens-userscript.
+
+The CLI does it too: `cargo run -- photo.jpg --search [--ask "question"]`.
+
 ## Where this came from
 
 A fork of [KolbyML/chrome-lens-ocr](https://github.com/KolbyML/chrome-lens-ocr),

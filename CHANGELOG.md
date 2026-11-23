@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.5.0] - 2026-11-23
+
+### Added
+
+- **Search the web with an image** — visual matches, exact matches, an AI
+  overview, products a tab away, or AI Mode with a question. Search results
+  are not in Lens's response; they are Google's results page, addressed by two
+  ids naming an upload, so the new `search` module implements Chromium's flow:
+  open a session at `/v1/gsessionid`, upload into it on
+  `crupload?gsessionid=`, send the selection (`REGION_SEARCH` with the
+  selected pixels, or `TAP` on a detected object), and build the URL the way
+  `BuildLensSearchURL` does. It does no I/O, like the rest of the crate:
+  `cluster_info_request_body`, `SearchSession::{from_cluster_info,
+  objects_request_body, interaction}`, `check_interaction_reply`,
+  `detected_objects`, `crop_jpeg`, `build_search_url`, `text_search_url`.
+  `LensClient::search_path` and `search_image` run the whole thing.
+- The CLI takes `--search` and `--ask QUESTION`.
+- `LENS_CLUSTER_INFO_ENDPOINT`.
+
+The flow was worked out and verified in a real browser by
+chrome-lens-userscript, implemented in chrome-lens-py 4.1.0, and checked live
+here against the endpoint. A test pins the URLs to be byte for byte the ones
+chrome-lens-py builds, so the two cannot drift apart unnoticed.
+
+### Changed
+
+- The client context and the image data an objects request carries are built
+  by shared helpers, so the upload of a search and of a scan cannot diverge.
+  No change on the wire.
+
 ## [0.4.0] - 2026-11-01
 
 First release of the fork, bringing the crate up to what chrome-lens-py 4.0.0

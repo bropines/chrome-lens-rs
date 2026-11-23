@@ -7,6 +7,10 @@
 
 pub const LENS_CRUPLOAD_ENDPOINT: &str = "https://lensfrontend-pa.googleapis.com/v1/crupload";
 
+/// Opens a search session: the server and search session ids a results URL
+/// needs. See [`crate::search`].
+pub const LENS_CLUSTER_INFO_ENDPOINT: &str = "https://lensfrontend-pa.googleapis.com/v1/gsessionid";
+
 pub const DEFAULT_API_KEY: &str = "AIzaSyDr2UxVnv_U85AbhhY8XSHSIavUW0DC-sY";
 
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \

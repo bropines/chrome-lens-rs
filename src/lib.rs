@@ -27,8 +27,10 @@
 pub mod constants;
 pub mod image_processor;
 pub mod proto;
+pub mod search;
 
-pub use crate::constants::{DEFAULT_API_KEY, LENS_CRUPLOAD_ENDPOINT};
+pub use crate::constants::{DEFAULT_API_KEY, LENS_CLUSTER_INFO_ENDPOINT, LENS_CRUPLOAD_ENDPOINT};
+pub use crate::search::{ImageSearch, SearchMode, SearchRequest, SearchSession, Selection};
 // Exposed on GeometryData, so it should not need a `proto::` path.
 pub use crate::proto::CoordinateType;
 
@@ -277,11 +279,45 @@ pub fn objects_request(image: &ProcessedImage, options: &ScanOptions) -> LensOve
         ..Default::default()
     };
 
+    LensOverlayServerRequest {
+        objects_request: Some(LensOverlayObjectsRequest {
+            request_context: Some(LensOverlayRequestContext {
+                request_id: Some(request_id),
+                client_context: Some(client_context(options, true)),
+            }),
+            image_data: Some(image_data(image)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// The image as an objects request carries it.
+pub(crate) fn image_data(image: &ProcessedImage) -> ImageData {
+    ImageData {
+        payload: Some(ImagePayload {
+            image_bytes: image.bytes.clone(),
+        }),
+        image_metadata: Some(ImageMetadata {
+            width: image.width,
+            height: image.height,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Who is asking, and in what language - the same on every request.
+///
+/// `translate` false forces AUTO_FILTER whatever `options` says: a search asks
+/// for no translation.
+pub(crate) fn client_context(options: &ScanOptions, translate: bool) -> LensOverlayClientContext {
     // Chromium always sends exactly one filter, and TRANSLATE *replaces*
     // AUTO_FILTER rather than joining it. Sending none - which this crate
     // used to do, leaving translation unreachable - is a state real Chrome
     // never produces.
-    let filter = match &options.target_language {
+    let target = options.target_language.as_ref().filter(|_| translate);
+    let filter = match target {
         Some(target) => AppliedFilter {
             filter_type: Some(LensOverlayFilterType::Translate as i32),
             filter_payload: Some(applied_filter::FilterPayload::Translate(
@@ -297,7 +333,7 @@ pub fn objects_request(image: &ProcessedImage, options: &ScanOptions) -> LensOve
         },
     };
 
-    let client_context = LensOverlayClientContext {
+    LensOverlayClientContext {
         platform: Platform::Web as i32,
         surface: Surface::Chromium as i32,
         locale_context: Some(LocaleContext {
@@ -323,28 +359,6 @@ pub fn objects_request(image: &ProcessedImage, options: &ScanOptions) -> LensOve
         // proto marking it required.
         rendering_context: Some(RenderingContext {
             rendering_environment: LensRenderingEnvironment::RenderingEnvLensOverlay as i32,
-        }),
-        ..Default::default()
-    };
-
-    LensOverlayServerRequest {
-        objects_request: Some(LensOverlayObjectsRequest {
-            request_context: Some(LensOverlayRequestContext {
-                request_id: Some(request_id),
-                client_context: Some(client_context),
-            }),
-            image_data: Some(ImageData {
-                payload: Some(ImagePayload {
-                    image_bytes: image.bytes.clone(),
-                }),
-                image_metadata: Some(ImageMetadata {
-                    width: image.width,
-                    height: image.height,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
-            ..Default::default()
         }),
         ..Default::default()
     }
@@ -391,8 +405,71 @@ impl LensClient {
         image: &ProcessedImage,
         options: &ScanOptions,
     ) -> Result<Page> {
-        let payload = request_body(image, options)?;
+        let body = self
+            .post(LENS_CRUPLOAD_ENDPOINT, request_body(image, options)?)
+            .await?;
+        parse_response_bytes(&body, image.width, image.height)
+    }
 
+    /// Search the web with the image at `path`. See [`search`] for what comes
+    /// back and why it is a URL rather than results.
+    pub async fn search_path<P: AsRef<Path>>(
+        &self,
+        path: P,
+        options: &ScanOptions,
+        request: SearchRequest,
+    ) -> Result<ImageSearch> {
+        let original = image::ImageReader::open(path.as_ref())
+            .with_context(|| format!("opening {}", path.as_ref().display()))?
+            .with_guessed_format()
+            .context("guessing the image format")?
+            .decode()
+            .context("decoding the image")?;
+        self.search_image(&original, options, request).await
+    }
+
+    /// Search the web with an image: open a session, upload, send the
+    /// selection, and return the results URL. Three requests.
+    ///
+    /// A [`Selection::Region`] without its `crop` gets one cut from
+    /// `original` at full resolution.
+    pub async fn search_image(
+        &self,
+        original: &image::DynamicImage,
+        options: &ScanOptions,
+        mut request: SearchRequest,
+    ) -> Result<ImageSearch> {
+        let image = image_processor::encode_for_api(original, options.alpha_mode)?;
+        if let Selection::Region { region, crop } = &mut request.selection
+            && crop.is_none()
+        {
+            *crop = Some(search::crop_jpeg(original, *region)?);
+        }
+
+        let reply = self
+            .post(
+                LENS_CLUSTER_INFO_ENDPOINT,
+                search::cluster_info_request_body()?,
+            )
+            .await?;
+        let mut session = SearchSession::from_cluster_info(&reply)?;
+
+        let upload = session.objects_request_body(&image, options)?;
+        let reply = self.post(&session.crupload_url(), upload).await?;
+        let objects = search::detected_objects(&reply, image.width, image.height)?;
+
+        let pending = session.interaction(&image, options, &request)?;
+        let reply = self.post(&session.crupload_url(), pending.body).await?;
+        search::check_interaction_reply(&reply)?;
+
+        Ok(ImageSearch {
+            url: pending.url,
+            search_session_id: session.search_session_id().to_owned(),
+            objects,
+        })
+    }
+
+    async fn post(&self, url: &str, body: Vec<u8>) -> Result<Vec<u8>> {
         let mut headers = HeaderMap::new();
         for (name, value) in request_headers(&self.api_key) {
             headers.insert(
@@ -402,19 +479,13 @@ impl LensClient {
             );
         }
 
-        log::debug!(
-            "POST {} ({} bytes, image {}x{})",
-            LENS_CRUPLOAD_ENDPOINT,
-            payload.len(),
-            image.width,
-            image.height
-        );
+        log::debug!("POST {url} ({} bytes)", body.len());
 
         let response = self
             .client
-            .post(LENS_CRUPLOAD_ENDPOINT)
+            .post(url)
             .headers(headers)
-            .body(payload)
+            .body(body)
             .send()
             .await
             .context("the request to Lens failed")?;
@@ -430,8 +501,7 @@ impl LensClient {
                     .collect::<String>()
             );
         }
-
-        parse_response_bytes(&body, image.width, image.height)
+        Ok(body.to_vec())
     }
 
     /// OCR only, by path. Kept for callers written against the older API;
@@ -463,12 +533,12 @@ fn now_usec() -> u64 {
 
 /// The dimensions a response's boxes are read against: the image as uploaded.
 #[derive(Clone, Copy, Debug)]
-struct Uploaded {
-    width: f32,
-    height: f32,
+pub(crate) struct Uploaded {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
 }
 
-fn geometry_of(geometry: &Geometry, uploaded: Uploaded) -> Option<GeometryData> {
+pub(crate) fn geometry_of(geometry: &Geometry, uploaded: Uploaded) -> Option<GeometryData> {
     let box_ = geometry.bounding_box.as_ref()?;
     let rotation_z = box_.rotation_z.unwrap_or(0.0);
     let coordinate_type = box_

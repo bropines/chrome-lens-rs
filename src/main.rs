@@ -1,12 +1,13 @@
 //! A small CLI over the library, mostly for eyeballing a response.
 //!
-//!     chrome_lens_ocr <image> [--lang <ocr-language>] [--to <target>] [--json]
+//!     chrome_lens_ocr <image> [--lang <ocr-language>] [--to <target>]
+//!     chrome_lens_ocr <image> --search [--ask <question>]
 //!
 //! Set `RUST_LOG=debug` to see the request being made.
 
 use std::process::ExitCode;
 
-use chrome_lens_ocr::{LensClient, ScanOptions};
+use chrome_lens_ocr::{LensClient, ScanOptions, SearchRequest, Selection};
 
 const USAGE: &str = "\
 usage: chrome_lens_ocr <image> [options]
@@ -18,16 +19,24 @@ usage: chrome_lens_ocr <image> [options]
   --from <code>   Source language for the translation. Omitted means detect.
   --flatten       Flatten transparency onto white instead of picking white or
                   black by the content's luminance.
+  --search        Search the web with the image instead of reading it, and
+                  print the results URL. Open it in your own browser: a
+                  headless or fresh one gets a reCAPTCHA instead.
+  --ask <text>    With --search: ask AI Mode about the image.
 ";
 
 struct Args {
     image: String,
     options: ScanOptions,
+    search: bool,
+    ask: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut image: Option<String> = None;
     let mut options = ScanOptions::default();
+    let mut search = false;
+    let mut ask = None;
     let mut argv = std::env::args().skip(1);
 
     while let Some(arg) = argv.next() {
@@ -41,6 +50,8 @@ fn parse_args() -> Result<Args, String> {
             "--flatten" => {
                 options.alpha_mode = chrome_lens_ocr::image_processor::AlphaMode::Flatten;
             }
+            "--search" => search = true,
+            "--ask" => ask = Some(value("--ask")?),
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("unknown option {other}")),
             other if image.is_none() => image = Some(other.to_owned()),
@@ -48,9 +59,14 @@ fn parse_args() -> Result<Args, String> {
         }
     }
 
+    if ask.is_some() && !search {
+        return Err("--ask goes with --search".to_owned());
+    }
     Ok(Args {
         image: image.ok_or_else(|| "no image given".to_owned())?,
         options,
+        search,
+        ask,
     })
 }
 
@@ -71,6 +87,31 @@ async fn main() -> ExitCode {
     };
 
     let client = LensClient::new(None);
+
+    if args.search {
+        let mut request = SearchRequest::new(Selection::WholeImage);
+        if let Some(question) = args.ask {
+            request = request.ask(question);
+        }
+        return match client
+            .search_path(&args.image, &args.options, request)
+            .await
+        {
+            Ok(found) => {
+                println!("{}", found.url);
+                eprintln!(
+                    "[{} object(s) detected; the link is good for about half an hour]",
+                    found.objects.len()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("chrome_lens_ocr: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let page = match client.scan_path(&args.image, &args.options).await {
         Ok(page) => page,
         Err(error) => {
