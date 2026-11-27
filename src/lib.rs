@@ -25,11 +25,13 @@
 //! ```
 
 pub mod constants;
+pub mod identity;
 pub mod image_processor;
 pub mod proto;
 pub mod search;
 
 pub use crate::constants::{DEFAULT_API_KEY, LENS_CLUSTER_INFO_ENDPOINT, LENS_CRUPLOAD_ENDPOINT};
+pub use crate::identity::{GoogleIdentity, IdentityRejected};
 pub use crate::search::{ImageSearch, SearchMode, SearchRequest, SearchSession, Selection};
 // Exposed on GeometryData, so it should not need a `proto::` path.
 pub use crate::proto::CoordinateType;
@@ -43,7 +45,11 @@ use prost::Message;
 #[cfg(feature = "client")]
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 #[cfg(feature = "client")]
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
 use crate::constants::*;
 use crate::image_processor::{AlphaMode, ProcessedImage};
@@ -218,6 +224,24 @@ pub type LensResult = Page;
 pub struct LensClient {
     client: reqwest::Client,
     api_key: String,
+    identity: Option<GoogleIdentity>,
+    signing: Mutex<Signing>,
+}
+
+/// What the client has learned about signing in: the account's e-mail once
+/// looked up, and why Google refused, once it has.
+#[cfg(feature = "client")]
+#[derive(Default)]
+struct Signing {
+    email: Option<String>,
+    refused: Option<String>,
+}
+
+/// One answered POST, and whether it went signed in.
+#[cfg(feature = "client")]
+struct Reply {
+    body: Vec<u8>,
+    signed: bool,
 }
 
 #[cfg(feature = "client")]
@@ -242,7 +266,46 @@ impl LensClient {
         Ok(Self {
             client: builder.build().context("building the HTTP client")?,
             api_key: api_key.unwrap_or_else(|| DEFAULT_API_KEY.to_owned()),
+            identity: None,
+            signing: Mutex::default(),
         })
+    }
+
+    /// Sign requests in to a Google account, as desktop Chrome does. See
+    /// [`identity`] for what changes on the wire.
+    ///
+    /// When Google refuses a signed request (401/403) it goes again
+    /// anonymously, a warning is logged, and the client stays anonymous from
+    /// then on - which [`Self::signed_in`] reports. Only Google's own Lens host
+    /// is ever sent the cookies.
+    #[must_use]
+    pub fn with_identity(mut self, identity: GoogleIdentity) -> Self {
+        *self
+            .signing
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = Signing {
+            email: identity.email.clone(),
+            refused: None,
+        };
+        self.identity = Some(identity);
+        self
+    }
+
+    /// Whether the next request will be signed in: an identity was given and
+    /// Google has not refused it.
+    #[must_use]
+    pub fn signed_in(&self) -> bool {
+        self.identity.is_some() && self.signing().refused.is_none()
+    }
+
+    /// Why signing stopped, once Google refused it.
+    #[must_use]
+    pub fn identity_refused(&self) -> Option<String> {
+        self.signing().refused.clone()
+    }
+
+    fn signing(&self) -> std::sync::MutexGuard<'_, Signing> {
+        self.signing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The headers this client's requests carry, as name/value pairs.
@@ -258,6 +321,20 @@ impl LensClient {
     pub fn api_key(&self) -> &str {
         &self.api_key
     }
+}
+
+#[cfg(feature = "client")]
+fn check_status(status: reqwest::StatusCode, body: &[u8]) -> Result<()> {
+    if !status.is_success() {
+        bail!(
+            "Lens returned {status}: {}",
+            String::from_utf8_lossy(body)
+                .chars()
+                .take(500)
+                .collect::<String>()
+        );
+    }
+    Ok(())
 }
 
 /// The request Chromium's lens overlay would send for this image.
@@ -405,10 +482,10 @@ impl LensClient {
         image: &ProcessedImage,
         options: &ScanOptions,
     ) -> Result<Page> {
-        let body = self
-            .post(LENS_CRUPLOAD_ENDPOINT, request_body(image, options)?)
+        let reply = self
+            .post(LENS_CRUPLOAD_ENDPOINT, request_body(image, options)?, None)
             .await?;
-        parse_response_bytes(&body, image.width, image.height)
+        parse_response_bytes(&reply.body, image.width, image.height)
     }
 
     /// Search the web with the image at `path`. See [`search`] for what comes
@@ -446,40 +523,156 @@ impl LensClient {
             *crop = Some(search::crop_jpeg(original, *region)?);
         }
 
+        match self.search_once(&image, options, &request).await {
+            // Signed in at gsessionid, refused later. The client is anonymous
+            // from here on, so a second go opens an anonymous session.
+            Err(error) if error.downcast_ref::<IdentityRejected>().is_some() => {
+                self.search_once(&image, options, &request).await
+            }
+            other => other,
+        }
+    }
+
+    async fn search_once(
+        &self,
+        image: &ProcessedImage,
+        options: &ScanOptions,
+        request: &SearchRequest,
+    ) -> Result<ImageSearch> {
         let reply = self
             .post(
                 LENS_CLUSTER_INFO_ENDPOINT,
                 search::cluster_info_request_body()?,
+                None,
             )
             .await?;
-        let mut session = SearchSession::from_cluster_info(&reply)?;
+        let mut session = SearchSession::from_cluster_info(&reply.body)?;
+        if reply.signed {
+            session = session.on_signed_host();
+        }
+        let pinned = Some(session.is_signed());
 
-        let upload = session.objects_request_body(&image, options)?;
-        let reply = self.post(&session.crupload_url(), upload).await?;
-        let objects = search::detected_objects(&reply, image.width, image.height)?;
+        let upload = session.objects_request_body(image, options)?;
+        let reply = self.post(&session.crupload_url(), upload, pinned).await?;
+        let objects = search::detected_objects(&reply.body, image.width, image.height)?;
 
-        let pending = session.interaction(&image, options, &request)?;
-        let reply = self.post(&session.crupload_url(), pending.body).await?;
-        search::check_interaction_reply(&reply)?;
+        let pending = session.interaction(image, options, request)?;
+        let reply = self
+            .post(&session.crupload_url(), pending.body, pinned)
+            .await?;
+        search::check_interaction_reply(&reply.body)?;
 
         Ok(ImageSearch {
             url: pending.url,
             search_session_id: session.search_session_id().to_owned(),
             objects,
+            signed_in: session.is_signed(),
         })
     }
 
-    async fn post(&self, url: &str, body: Vec<u8>) -> Result<Vec<u8>> {
+    /// The account's e-mail, asked of ListAccounts once when not given.
+    async fn account_email(&self, identity: &GoogleIdentity) -> Option<String> {
+        if let Some(email) = self.signing().email.clone() {
+            return Some(email);
+        }
+        let response = self
+            .client
+            .get(identity::LIST_ACCOUNTS_URL)
+            .header("cookie", identity.cookie_header())
+            .header("user-agent", DEFAULT_USER_AGENT)
+            .send()
+            .await;
+        let email = match response {
+            Ok(response) if response.status().is_success() => response
+                .text()
+                .await
+                .ok()
+                .and_then(|body| identity::email_from_list_accounts(&body)),
+            _ => None,
+        };
+        match &email {
+            Some(email) => self.signing().email = Some(email.clone()),
+            None => self.refuse(
+                "could not learn the account's e-mail from the cookies; pass it with with_email",
+            ),
+        }
+        email
+    }
+
+    fn refuse(&self, reason: &str) {
+        let mut signing = self.signing();
+        if signing.refused.is_none() {
+            log::warn!(
+                "Google did not accept the signed-in request ({reason}); continuing anonymously"
+            );
+            signing.refused = Some(reason.to_owned());
+        }
+    }
+
+    /// POST, signed in when possible.
+    ///
+    /// `pinned` is the host a session already lives on: `None` for a request
+    /// that starts one, which may fall back to anonymous when refused, and
+    /// `Some(true)` for a signed session, which cannot and fails with
+    /// [`IdentityRejected`] instead.
+    async fn post(&self, url: &str, body: Vec<u8>, pinned: Option<bool>) -> Result<Reply> {
+        if pinned != Some(false)
+            && let Some(identity) = self.identity.as_ref().filter(|_| self.signed_in())
+            && let Some(signed_url) = identity::signed_url(url)
+            && let Some(email) = self.account_email(identity).await
+        {
+            let (status, reply) = self
+                .send(&signed_url, body.clone(), identity.headers(&email))
+                .await?;
+            let reply = identity::decode_body(&reply);
+            if !identity::is_refusal(status.as_u16()) {
+                check_status(status, &reply)?;
+                return Ok(Reply {
+                    body: reply,
+                    signed: true,
+                });
+            }
+            self.refuse(&format!("HTTP {status}"));
+        }
+        if pinned == Some(true) {
+            return Err(IdentityRejected {
+                reason: self
+                    .identity_refused()
+                    .unwrap_or_else(|| "signing unavailable".to_owned()),
+            }
+            .into());
+        }
+        let (status, reply) = self.send(url, body, Vec::new()).await?;
+        check_status(status, &reply)?;
+        Ok(Reply {
+            body: reply,
+            signed: false,
+        })
+    }
+
+    async fn send(
+        &self,
+        url: &str,
+        body: Vec<u8>,
+        extra: Vec<(&'static str, String)>,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
         let mut headers = HeaderMap::new();
-        for (name, value) in request_headers(&self.api_key) {
+        for (name, value) in request_headers(&self.api_key).into_iter().chain(extra) {
             headers.insert(
                 HeaderName::from_static(name),
+                // The value is left out of the error: it may be a cookie.
                 HeaderValue::from_str(&value)
                     .with_context(|| format!("{name} is not a valid header value"))?,
             );
         }
 
-        log::debug!("POST {url} ({} bytes)", body.len());
+        // The host, not the URL: a signed one is no secret, but keep logs
+        // short and free of session ids.
+        log::debug!(
+            "POST {} ({} bytes)",
+            url.split('?').next().unwrap_or(url),
+            body.len()
+        );
 
         let response = self
             .client
@@ -492,16 +685,7 @@ impl LensClient {
 
         let status = response.status();
         let body = response.bytes().await.context("reading Lens's reply")?;
-        if !status.is_success() {
-            bail!(
-                "Lens returned {status}: {}",
-                String::from_utf8_lossy(&body)
-                    .chars()
-                    .take(500)
-                    .collect::<String>()
-            );
-        }
-        Ok(body.to_vec())
+        Ok((status, body.to_vec()))
     }
 
     /// OCR only, by path. Kept for callers written against the older API;
@@ -1066,6 +1250,27 @@ mod tests {
 
         let default = LensClient::new(None);
         assert_eq!(default.api_key(), DEFAULT_API_KEY);
+    }
+
+    #[test]
+    fn an_identity_is_opt_in_and_the_futures_stay_send() {
+        let anonymous = LensClient::new(None);
+        assert!(!anonymous.signed_in());
+
+        let identity = GoogleIdentity::new([("SAPISID", "s")]).unwrap();
+        let client = LensClient::new(None).with_identity(identity);
+        assert!(client.signed_in() && client.identity_refused().is_none());
+
+        // The signing state sits behind a std Mutex; no guard may be held
+        // across an await, or the futures stop being Send and tokio::spawn
+        // rejects them. Checked at compile time, never run.
+        fn send<T: Send>(_: T) {}
+        let image = image::DynamicImage::new_rgb8(1, 1);
+        let options = ScanOptions::default();
+        if false {
+            send(client.search_image(&image, &options, SearchRequest::new(Selection::WholeImage)));
+            send(client.scan_bytes(&[], &options));
+        }
     }
 
     #[test]

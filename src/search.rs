@@ -48,6 +48,7 @@ use image::DynamicImage;
 use prost::Message;
 
 use crate::constants::LENS_CRUPLOAD_ENDPOINT;
+use crate::identity::LENS_SIGNED_CRUPLOAD_ENDPOINT;
 use crate::image_processor::{AlphaMode, ProcessedImage, encode_for_api};
 use crate::proto::lens_overlay_interaction_request_metadata::{
     QueryMetadata, SelectionMetadata, Type as InteractionType, selection_metadata,
@@ -153,6 +154,9 @@ pub struct ImageSearch {
     pub search_session_id: String,
     /// What Lens detected in the picture - ids to search one thing alone.
     pub objects: Vec<DetectedObject>,
+    /// Whether the search ran signed in to a Google account. False without a
+    /// [`crate::identity::GoogleIdentity`], or when Google refused it.
+    pub signed_in: bool,
 }
 
 /// The body to send for one search, and the URL that names it.
@@ -177,6 +181,7 @@ pub struct SearchSession {
     context_id: i64,
     sequence: i32,
     opened_at: Instant,
+    signed: bool,
 }
 
 /// The request that opens a search session. It carries no image.
@@ -212,7 +217,23 @@ impl SearchSession {
             context_id: (rand::random::<u64>() >> 1) as i64,
             sequence: 0,
             opened_at: Instant::now(),
+            signed: false,
         })
+    }
+
+    /// Mark the session as opened on the signed-in host, which is then where
+    /// [`Self::crupload_url`] points: its ids are only good on the host that
+    /// issued them. See [`crate::identity`].
+    #[must_use]
+    pub fn on_signed_host(mut self) -> Self {
+        self.signed = true;
+        self
+    }
+
+    /// Whether the session lives on the signed-in host.
+    #[must_use]
+    pub fn is_signed(&self) -> bool {
+        self.signed
     }
 
     /// The *search* session id, the one the results URL carries.
@@ -225,8 +246,13 @@ impl SearchSession {
     /// *server* session id so they land on the backend that opened it.
     #[must_use]
     pub fn crupload_url(&self) -> String {
+        let endpoint = if self.signed {
+            LENS_SIGNED_CRUPLOAD_ENDPOINT
+        } else {
+            LENS_CRUPLOAD_ENDPOINT
+        };
         format!(
-            "{LENS_CRUPLOAD_ENDPOINT}?gsessionid={}",
+            "{endpoint}?gsessionid={}",
             form_encode(&self.server_session_id)
         )
     }
@@ -709,6 +735,17 @@ mod tests {
         assert_eq!(
             session().crupload_url(),
             "https://lensfrontend-pa.googleapis.com/v1/crupload?gsessionid=SRV%2F1"
+        );
+    }
+
+    #[test]
+    fn a_signed_session_keeps_to_the_signed_host() {
+        // Its ids were issued there and mean nothing on googleapis.
+        let session = session().on_signed_host();
+        assert!(session.is_signed());
+        assert_eq!(
+            session.crupload_url(),
+            "https://lensfrontend-pa.clients6.google.com/v1/crupload?gsessionid=SRV%2F1"
         );
     }
 

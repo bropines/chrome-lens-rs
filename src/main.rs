@@ -2,12 +2,13 @@
 //!
 //!     chrome_lens_ocr <image> [--lang <ocr-language>] [--to <target>]
 //!     chrome_lens_ocr <image> --search [--ask <question>]
+//!     ... [--google-cookies <file>] [--google-email <address>]
 //!
 //! Set `RUST_LOG=debug` to see the request being made.
 
 use std::process::ExitCode;
 
-use chrome_lens_ocr::{LensClient, ScanOptions, SearchRequest, Selection};
+use chrome_lens_ocr::{GoogleIdentity, LensClient, ScanOptions, SearchRequest, Selection};
 
 const USAGE: &str = "\
 usage: chrome_lens_ocr <image> [options]
@@ -23,6 +24,12 @@ usage: chrome_lens_ocr <image> [options]
                   print the results URL. Open it in your own browser: a
                   headless or fresh one gets a reCAPTCHA instead.
   --ask <text>    With --search: ask AI Mode about the image.
+  --google-cookies <file>
+                  Sign requests in to your Google account, as desktop Chrome
+                  does: a cookies.txt or JSON export of google.com cookies,
+                  holding SAPISID. If Google refuses, requests go anonymously.
+  --google-email <address>
+                  The account's e-mail. Looked up from the cookies if omitted.
 ";
 
 struct Args {
@@ -30,6 +37,8 @@ struct Args {
     options: ScanOptions,
     search: bool,
     ask: Option<String>,
+    google_cookies: Option<String>,
+    google_email: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -37,6 +46,8 @@ fn parse_args() -> Result<Args, String> {
     let mut options = ScanOptions::default();
     let mut search = false;
     let mut ask = None;
+    let mut google_cookies = None;
+    let mut google_email = None;
     let mut argv = std::env::args().skip(1);
 
     while let Some(arg) = argv.next() {
@@ -52,6 +63,8 @@ fn parse_args() -> Result<Args, String> {
             }
             "--search" => search = true,
             "--ask" => ask = Some(value("--ask")?),
+            "--google-cookies" => google_cookies = Some(value("--google-cookies")?),
+            "--google-email" => google_email = Some(value("--google-email")?),
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("unknown option {other}")),
             other if image.is_none() => image = Some(other.to_owned()),
@@ -67,6 +80,8 @@ fn parse_args() -> Result<Args, String> {
         options,
         search,
         ask,
+        google_cookies,
+        google_email,
     })
 }
 
@@ -86,7 +101,21 @@ async fn main() -> ExitCode {
         }
     };
 
-    let client = LensClient::new(None);
+    let mut client = LensClient::new(None);
+    if let Some(path) = &args.google_cookies {
+        match GoogleIdentity::from_file(path) {
+            Ok(identity) => {
+                client = client.with_identity(match &args.google_email {
+                    Some(email) => identity.with_email(email),
+                    None => identity,
+                });
+            }
+            Err(error) => {
+                eprintln!("chrome_lens_ocr: {error:#}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
 
     if args.search {
         let mut request = SearchRequest::new(Selection::WholeImage);
@@ -103,6 +132,16 @@ async fn main() -> ExitCode {
                     "[{} object(s) detected; the link is good for about half an hour]",
                     found.objects.len()
                 );
+                if args.google_cookies.is_some() {
+                    eprintln!(
+                        "[{}]",
+                        if found.signed_in {
+                            "signed in to your Google account"
+                        } else {
+                            "Google did not accept the sign-in; searched anonymously"
+                        }
+                    );
+                }
                 ExitCode::SUCCESS
             }
             Err(error) => {

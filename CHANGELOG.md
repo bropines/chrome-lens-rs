@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Signing in to a Google account, as desktop Chrome does** (opt-in:
+  `LensClient::with_identity(GoogleIdentity::from_file(..)?)`, or
+  `--google-cookies` in the CLI). The new `identity` module implements
+  Chrome's Identity Delegation without I/O: `GoogleIdentity` (from cookie
+  pairs, a cookies.txt, a JSON export or a header line; its `Debug` shows no
+  secret), `sapisid_hash`, `signed_url`, `decode_body`, `is_refusal`,
+  `email_from_list_accounts` and the signed endpoints. `LensClient` sends to
+  `lensfrontend-pa.clients6.google.com` with the cookies, `Origin`,
+  `X-Goog-AuthUser`, `X-Goog-Encode-Response-If-Executable: base64` and
+  `Authorization: SAPISIDHASH <ts>_<sha1>_e`, unwraps the base64 reply, looks
+  up the e-mail through ListAccounts when not given, and on a 401/403 goes again
+  anonymously and stays that way (`signed_in`, `identity_refused`).
+- `SearchSession::on_signed_host`/`is_signed`: a session keeps to the host
+  that issued its ids. `LensClient::search_image` starts over anonymously when
+  a signed session is refused halfway; lower down that surfaces as
+  `IdentityRejected`.
+- `ImageSearch::signed_in`.
+
+Mirrors chrome-lens-py; the hash is pinned to the vector lens-kmp and
+chrome-lens-py use. clients6's base64 requirement was measured live by lens-kmp.
+New dependency: `sha1_smol`, which has none of its own.
+
 ## [0.5.0] - 2026-11-23
 
 ### Added

@@ -16,6 +16,8 @@ prost = "0.14"
 # Not only used by the client: objects_request needs it for the request uuid,
 # so it cannot move behind the `client` feature.
 rand = "0.9"
+# The SAPISIDHASH of a signed-in request (identity.rs). Dependency-free.
+sha1_smol = "1.0"
 
 # jpeg because every upload is encoded as one, png because it is what a
 # screenshot usually arrives as. The rest of image's default set (tiff, gif,

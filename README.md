@@ -124,6 +124,41 @@ the flow was worked out and checked live by chrome-lens-userscript.
 
 The CLI does it too: `cargo run -- photo.jpg --search [--ask "question"]`.
 
+## Signing in to a Google account
+
+Off by default. Desktop Chrome can sign Lens requests with the user's google.com
+cookie session instead of sending them anonymously (its *Identity Delegation*
+mode), and so can the client:
+
+```rust
+use chrome_lens_ocr::{GoogleIdentity, LensClient};
+
+// A cookies.txt or JSON export of google.com cookies, or a Cookie header line.
+// It must hold SAPISID.
+let identity = GoogleIdentity::from_file("google-cookies.txt")?;
+let client = LensClient::new(None).with_identity(identity);
+```
+
+Requests then go to `lensfrontend-pa.clients6.google.com` with the cookies and
+`Authorization: SAPISIDHASH <ts>_<sha1>_e`, a hash over the account's e-mail,
+the time, `SAPISID` and the origin. The e-mail comes from
+`accounts.google.com/ListAccounts` unless `with_email` gives it. clients6
+insists on `X-Goog-Encode-Response-If-Executable: base64` and answers in base64,
+which `identity::decode_body` unwraps.
+
+If Google refuses a signed request (401/403), it goes again anonymously, a
+warning is logged and the client stays anonymous; `signed_in()` says which. A
+search refused halfway starts over in an anonymous session, because its ids are
+only good on the host that issued them; `ImageSearch::signed_in` reports how it
+ran. The cookies are the whole account: they go to Google's own hosts only and
+are kept out of logs and `Debug`.
+
+With your own HTTP client, `identity` has the pieces: `GoogleIdentity::headers`,
+`signed_url`, `decode_body`, `is_refusal`, `email_from_list_accounts` and
+`SearchSession::on_signed_host`. The CLI takes `--google-cookies FILE` and
+`--google-email`. This mirrors chrome-lens-py, and the hash is pinned to the
+same test vector.
+
 ## Where this came from
 
 A fork of [KolbyML/chrome-lens-ocr](https://github.com/KolbyML/chrome-lens-ocr),
