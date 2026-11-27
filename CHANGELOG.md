@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0] - 2026-11-27
 
 ### Added
 
@@ -33,6 +33,14 @@ accepts signed `gsessionid`, search uploads, interactions and plain scans, and
 that they appear in the account's My Activity as Google Lens searches; it also
 measured the base64 requirement.
 New dependency: `sha1_smol`, which has none of its own.
+
+`ImageSearch` gained a public field, which breaks code that builds one with a
+struct literal; hence 0.6.
+
+### Fixed
+
+- `cargo run -- image.png`, as the README has it, runs the CLI
+  (`default-run`) instead of stopping to ask which of the two binaries.
 
 ## [0.5.0] - 2026-11-23
 

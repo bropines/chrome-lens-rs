@@ -66,7 +66,7 @@ inspect or amend it before encoding.
 Turn the client off and you do not link a second HTTP stack:
 
 ```toml
-chrome_lens_ocr = { version = "0.4", default-features = false }
+chrome_lens_ocr = { version = "0.6", default-features = false }
 ```
 
 That takes the dependency tree from **358 crates to 50** — no reqwest, hyper or
