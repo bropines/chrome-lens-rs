@@ -141,10 +141,10 @@ let client = LensClient::new(None).with_identity(identity);
 
 Requests then go to `lensfrontend-pa.clients6.google.com` with the cookies and
 `Authorization: SAPISIDHASH <ts>_<sha1>_e`, a hash over the account's e-mail,
-the time, `SAPISID` and the origin. The e-mail comes from
-`accounts.google.com/ListAccounts` unless `with_email` gives it; that lookup
-needs the `accounts.google.com` cookies too, so with a google.com-only export
-give the address. clients6
+the time, `SAPISID` and the origin. Unless `with_email` gives it, the e-mail
+is looked up with the same cookies: `accounts.google.com/ListAccounts` as
+Chrome does (it needs accounts.google.com's own cookies), then the
+`ogs.google.com` account widget, which works from google.com cookies alone. clients6
 insists on `X-Goog-Encode-Response-If-Executable: base64` and answers in base64,
 which `identity::decode_body` unwraps.
 

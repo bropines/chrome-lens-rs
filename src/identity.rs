@@ -49,6 +49,13 @@ pub const LENS_SIGNED_CLUSTER_INFO_ENDPOINT: &str =
 pub const LIST_ACCOUNTS_URL: &str =
     "https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard";
 
+/// The account widget of Google's pages. [`LIST_ACCOUNTS_URL`] needs
+/// accounts.google.com's own cookies and answers a google.com-only jar with no
+/// address; this names the account from google.com cookies alone (measured
+/// live by lens-kmp). GET it with the jar's `Cookie` and [`ORIGIN`], and read
+/// the page with [`email_from_page`].
+pub const ACCOUNT_WIDGET_URL: &str = "https://ogs.google.com/u/0/widget/account?hl=en";
+
 /// Whether a status from a signed request means Google refused the signature.
 #[must_use]
 pub fn is_refusal(status: u16) -> bool {
@@ -341,7 +348,56 @@ fn base64_decode(body: &[u8]) -> Option<Vec<u8>> {
 /// searched rather than indexed, so a shifted field does not break it.
 #[must_use]
 pub fn email_from_list_accounts(body: &str) -> Option<String> {
-    json_strings(body).find(|s| s.contains('@') && !s.contains(' '))
+    json_strings(body).find(|s| is_address(s) && account_address(s))
+}
+
+/// The first account-like address in an HTML or script page, skipping
+/// Google's own addresses and placeholders that pages carry.
+#[must_use]
+pub fn email_from_page(body: &str) -> Option<String> {
+    let body = ["\\u0040", "\\x40", "&#64;", "&#x40;"]
+        .iter()
+        .fold(body.to_owned(), |text, escaped| text.replace(escaped, "@"));
+    let bytes = body.as_bytes();
+    let local = |c: u8| c.is_ascii_alphanumeric() || b"._%+-".contains(&c);
+    let host = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
+    for (at, _) in body.match_indices('@') {
+        let start = (0..at).rev().take_while(|&i| local(bytes[i])).last();
+        let end = (at + 1..bytes.len()).take_while(|&i| host(bytes[i])).last();
+        let (Some(start), Some(end)) = (start, end) else {
+            continue;
+        };
+        let candidate = body[start..=end].trim_end_matches(['.', '-']);
+        if is_address(candidate) && account_address(candidate) {
+            return Some(candidate.to_owned());
+        }
+    }
+    None
+}
+
+/// `local@host.tld`, with a dotted host and an alphabetic TLD of two or more.
+fn is_address(text: &str) -> bool {
+    let Some((local, host)) = text.split_once('@') else {
+        return false;
+    };
+    let tld = host.rsplit('.').next().unwrap_or_default();
+    !local.is_empty()
+        && host.contains('.')
+        && !host.contains("..")
+        && !host.starts_with('.')
+        && tld.len() >= 2
+        && tld.bytes().all(|c| c.is_ascii_alphabetic())
+        && !text.contains(char::is_whitespace)
+}
+
+/// Not one of Google's own addresses, or a placeholder.
+fn account_address(text: &str) -> bool {
+    let domain = text
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    !(domain == "google.com" || domain == "example.com" || domain.ends_with(".google.com"))
 }
 
 // A JSON reader just big enough for the two shapes above, so the crate does
@@ -579,12 +635,24 @@ mod tests {
     }
 
     #[test]
+    fn a_page_names_the_account_but_not_googles_own_addresses() {
+        let page = r#"<a href="mailto:support@google.com">help</a> noreply@accounts.google.com
+            user@example.com <div data-email="jo\u0040example.org">Jo</div>."#;
+        assert_eq!(email_from_page(page).as_deref(), Some("jo@example.org"));
+        assert_eq!(
+            email_from_page("<div>Jo</div><div>jo.doe+x@mail.example.org.</div>").as_deref(),
+            Some("jo.doe+x@mail.example.org")
+        );
+        assert_eq!(email_from_page("<html>no one @ here</html>"), None);
+    }
+
+    #[test]
     fn the_email_is_the_first_account_listed() {
         let reply =
-            r#"["gaia.l.a.r",[["gaia.l.a",1,"Jo Doe","jo@example.com","https://x",1,1,0]]]"#;
+            r#"["gaia.l.a.r",[["gaia.l.a",1,"Jo Doe","jo@example.org","https://x",1,1,0]]]"#;
         assert_eq!(
             email_from_list_accounts(reply).as_deref(),
-            Some("jo@example.com")
+            Some("jo@example.org")
         );
         assert_eq!(email_from_list_accounts(r#"["gaia.l.a.r",[]]"#), None);
         assert_eq!(email_from_list_accounts("not json"), None);

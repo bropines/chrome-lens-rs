@@ -570,26 +570,41 @@ impl LensClient {
         })
     }
 
-    /// The account's e-mail, asked of ListAccounts once when not given.
+    /// The account's e-mail, looked up once from the cookies when not given:
+    /// ListAccounts first, as Chrome does, then the account widget, which
+    /// works from google.com cookies alone.
     async fn account_email(&self, identity: &GoogleIdentity) -> Option<String> {
         if let Some(email) = self.signing().email.clone() {
             return Some(email);
         }
-        let response = self
-            .client
-            .get(identity::LIST_ACCOUNTS_URL)
-            .header("cookie", identity.cookie_header())
-            .header("user-agent", DEFAULT_USER_AGENT)
-            .send()
-            .await;
-        let email = match response {
-            Ok(response) if response.status().is_success() => response
-                .text()
-                .await
-                .ok()
-                .and_then(|body| identity::email_from_list_accounts(&body)),
-            _ => None,
-        };
+        type Reader = fn(&str) -> Option<String>;
+        let sources: [(&str, Reader); 2] = [
+            (
+                identity::LIST_ACCOUNTS_URL,
+                identity::email_from_list_accounts,
+            ),
+            (identity::ACCOUNT_WIDGET_URL, identity::email_from_page),
+        ];
+        let mut email = None;
+        for (url, read) in sources {
+            let response = self
+                .client
+                .get(url)
+                .header("cookie", identity.cookie_header())
+                .header("user-agent", DEFAULT_USER_AGENT)
+                .header("origin", identity::ORIGIN)
+                .send()
+                .await;
+            if let Ok(response) = response
+                && response.status().is_success()
+                && let Ok(body) = response.text().await
+            {
+                email = read(&body);
+            }
+            if email.is_some() {
+                break;
+            }
+        }
         match &email {
             Some(email) => self.signing().email = Some(email.clone()),
             None => self.refuse(

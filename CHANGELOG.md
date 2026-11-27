@@ -15,7 +15,10 @@
   `X-Goog-AuthUser`, `X-Goog-Encode-Response-If-Executable: base64` and
   `Authorization: SAPISIDHASH <ts>_<sha1>_e`, unwraps the base64 reply, looks
   up the e-mail through ListAccounts when not given, and on a 401/403 goes again
-  anonymously and stays that way (`signed_in`, `identity_refused`).
+  anonymously and stays that way (`signed_in`, `identity_refused`). The
+  e-mail comes from ListAccounts, then the `ogs.google.com` account widget
+  (`ACCOUNT_WIDGET_URL`, `email_from_page`), which works from google.com
+  cookies alone.
 - `SearchSession::on_signed_host`/`is_signed`: a session keeps to the host
   that issued its ids. `LensClient::search_image` starts over anonymously when
   a signed session is refused halfway; lower down that surfaces as
@@ -27,7 +30,8 @@
 Mirrors chrome-lens-py; the hash is pinned to the vector lens-kmp and
 chrome-lens-py use. lens-kmp confirmed live on a real account that clients6
 accepts signed `gsessionid`, search uploads, interactions and plain scans, and
-measured its base64 requirement.
+that they appear in the account's My Activity as Google Lens searches; it also
+measured the base64 requirement.
 New dependency: `sha1_smol`, which has none of its own.
 
 ## [0.5.0] - 2026-11-23
