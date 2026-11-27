@@ -8,6 +8,9 @@ repository = "https://github.com/bropines/chrome-lens-rs"
 description = "Google Lens OCR and translation through the Chromium crupload endpoint, generated from Chromium's own protos"
 rust-version = "1.90.0"
 exclude = ["test.png", ".github/"]
+# Two binaries, so `cargo run -- image.png` (as the README says) needs telling
+# which one; without this it stops and asks.
+default-run = "chrome_lens_ocr"
 
 [dependencies]
 anyhow = "1.0"
