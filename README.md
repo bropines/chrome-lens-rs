@@ -134,7 +134,7 @@ mode), and so can the client:
 use chrome_lens_ocr::{GoogleIdentity, LensClient};
 
 // A cookies.txt or JSON export of google.com cookies, or a Cookie header line.
-// It must hold SAPISID.
+// It must hold SAPISID (or __Secure-3PAPISID / __Secure-1PAPISID).
 let identity = GoogleIdentity::from_file("google-cookies.txt")?;
 let client = LensClient::new(None).with_identity(identity);
 ```
@@ -142,7 +142,9 @@ let client = LensClient::new(None).with_identity(identity);
 Requests then go to `lensfrontend-pa.clients6.google.com` with the cookies and
 `Authorization: SAPISIDHASH <ts>_<sha1>_e`, a hash over the account's e-mail,
 the time, `SAPISID` and the origin. The e-mail comes from
-`accounts.google.com/ListAccounts` unless `with_email` gives it. clients6
+`accounts.google.com/ListAccounts` unless `with_email` gives it; that lookup
+needs the `accounts.google.com` cookies too, so with a google.com-only export
+give the address. clients6
 insists on `X-Goog-Encode-Response-If-Executable: base64` and answers in base64,
 which `identity::decode_body` unwraps.
 

@@ -21,9 +21,13 @@
   a signed session is refused halfway; lower down that surfaces as
   `IdentityRejected`.
 - `ImageSearch::signed_in`.
+- `__Secure-3PAPISID` or `__Secure-1PAPISID` stands in for a missing
+  `SAPISID`, as embedded-browser sign-ins can lack it.
 
 Mirrors chrome-lens-py; the hash is pinned to the vector lens-kmp and
-chrome-lens-py use. clients6's base64 requirement was measured live by lens-kmp.
+chrome-lens-py use. lens-kmp confirmed live on a real account that clients6
+accepts signed `gsessionid`, search uploads, interactions and plain scans, and
+measured its base64 requirement.
 New dependency: `sha1_smol`, which has none of its own.
 
 ## [0.5.0] - 2026-11-23

@@ -89,6 +89,19 @@ pub fn sapisid_hash(email: &str, sapisid: &str, origin: &str, now: u64) -> Strin
     format!("SAPISIDHASH {now}_{digest}_e")
 }
 
+/// The cookie the hash is over, in order of preference. A jar from an embedded
+/// browser's sign-in can lack the plain one; Google sets the partitioned twins
+/// to the same value.
+pub const SAPISID_NAMES: [&str; 3] = ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"];
+
+fn sapisid_of(jar: &[(String, String)]) -> Option<&str> {
+    SAPISID_NAMES.iter().find_map(|name| {
+        jar.iter()
+            .find(|(n, v)| n == name && !v.is_empty())
+            .map(|(_, v)| v.as_str())
+    })
+}
+
 fn google_domain(domain: &str) -> bool {
     let domain = domain.trim().trim_start_matches('.').to_ascii_lowercase();
     domain == "google.com" || domain.ends_with(".google.com")
@@ -184,7 +197,7 @@ impl GoogleIdentity {
         for (name, value) in cookies {
             insert(&mut jar, name.as_ref(), value.as_ref());
         }
-        if !jar.iter().any(|(n, v)| n == "SAPISID" && !v.is_empty()) {
+        if sapisid_of(&jar).is_none() {
             bail!(
                 "the Google cookies have no SAPISID; export google.com's cookies while signed in"
             );
@@ -234,10 +247,7 @@ impl GoogleIdentity {
     }
 
     fn sapisid(&self) -> &str {
-        self.cookies
-            .iter()
-            .find(|(n, _)| n == "SAPISID")
-            .map_or("", |(_, v)| v)
+        sapisid_of(&self.cookies).unwrap_or_default()
     }
 
     /// The headers a signed request adds to [`crate::request_headers`], for
@@ -501,6 +511,19 @@ mod tests {
             parse_cookies(tricky),
             vec![("SAPISID".into(), "name".into())]
         );
+    }
+
+    #[test]
+    fn a_partitioned_twin_stands_in_for_a_missing_sapisid() {
+        // Embedded-browser sign-ins can lack the plain cookie (seen in lens-kmp).
+        for name in ["__Secure-3PAPISID", "__Secure-1PAPISID"] {
+            let identity = GoogleIdentity::new([("SID", "x"), (name, "AbCdEf/123")]).unwrap();
+            let headers = identity.headers_at("user@example.com", 1_700_000_000);
+            assert!(headers.contains(&(
+                "authorization",
+                "SAPISIDHASH 1700000000_63f76c6071122477af7276366dbbfc60e05b8200_e".to_owned()
+            )));
+        }
     }
 
     #[test]
