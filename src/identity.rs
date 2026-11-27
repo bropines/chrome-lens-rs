@@ -79,7 +79,7 @@ impl fmt::Display for IdentityRejected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Google refused the signed-in session ({}); start a new one",
+            "the signed-in session cannot go on ({}); start a new one",
             self.reason
         )
     }
@@ -285,14 +285,20 @@ impl GoogleIdentity {
 
 /// `url` on the signed host, or `None` when it is not Google's Lens host.
 ///
-/// A mirror is never signed for: the cookies are the whole Google account and
-/// go to Google only.
+/// A URL already on the signed host comes back as it is: a signed session's
+/// [`crate::SearchSession::crupload_url`] points there, and refusing it would
+/// refuse the session's own requests. A mirror is never signed for: the
+/// cookies are the whole Google account and go to Google only.
 #[must_use]
 pub fn signed_url(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
-    let path = rest.strip_prefix(ANONYMOUS_HOST)?;
-    (path.is_empty() || path.starts_with(['/', '?']))
-        .then(|| format!("https://{SIGNED_HOST}{path}"))
+    let at = |host: &str| {
+        rest.strip_prefix(host)
+            .filter(|path| path.is_empty() || path.starts_with(['/', '?']))
+    };
+    at(ANONYMOUS_HOST)
+        .or_else(|| at(SIGNED_HOST))
+        .map(|path| format!("https://{SIGNED_HOST}{path}"))
 }
 
 /// A clients6 reply as raw bytes.
@@ -607,7 +613,15 @@ mod tests {
                 .as_deref(),
             Some("https://lensfrontend-pa.clients6.google.com/v1/crupload?gsessionid=x")
         );
+        // A signed session's own URL is already there; it must stay signable,
+        // or the session refuses its own upload (the bug a live run found).
+        let session_url = "https://lensfrontend-pa.clients6.google.com/v1/crupload?gsessionid=x";
+        assert_eq!(signed_url(session_url).as_deref(), Some(session_url));
         assert_eq!(signed_url("https://mirror.example/v1/crupload"), None);
+        assert_eq!(
+            signed_url("https://lensfrontend-pa.clients6.google.com.evil/v1/crupload"),
+            None
+        );
         assert_eq!(
             signed_url("http://lensfrontend-pa.googleapis.com/v1/crupload"),
             None

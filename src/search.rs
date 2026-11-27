@@ -747,6 +747,8 @@ mod tests {
             session.crupload_url(),
             "https://lensfrontend-pa.clients6.google.com/v1/crupload?gsessionid=SRV%2F1"
         );
+        // ...and the client can still sign requests to it.
+        assert!(crate::identity::signed_url(&session.crupload_url()).is_some());
     }
 
     #[test]
