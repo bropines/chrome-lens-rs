@@ -1,0 +1,318 @@
+//! Login autostart service manager for `chrome_lens_ocr`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+/// Shortcut filename placed in the Windows Startup folder.
+pub const SHORTCUT_NAME: &str = "Chrome Lens OCR daemon.lnk";
+/// systemd user unit base name on Linux.
+pub const SERVICE_NAME: &str = "chrome-lens-ocr";
+/// LaunchAgent label on macOS.
+pub const LAUNCH_AGENT_LABEL: &str = "com.bropines.chrome-lens-ocr";
+
+/// Returns the platform-specific login item path.
+pub fn login_item_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let appdata = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
+            })
+            .unwrap_or_else(|| PathBuf::from("."));
+        appdata
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join("Startup")
+            .join(SHORTCUT_NAME)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        home.join("Library")
+            .join("LaunchAgents")
+            .join(format!("{LAUNCH_AGENT_LABEL}.plist"))
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        config_dir
+            .join("systemd")
+            .join("user")
+            .join(format!("{SERVICE_NAME}.service"))
+    }
+}
+
+/// Renders a systemd user service unit file.
+pub fn render_systemd_unit(exe: &Path, args: &[&str]) -> String {
+    let mut exec_parts = Vec::with_capacity(args.len() + 1);
+    exec_parts.push(systemd_quote(&exe.to_string_lossy()));
+    for arg in args {
+        exec_parts.push(systemd_quote(arg));
+    }
+    let exec_start = exec_parts.join(" ");
+
+    format!(
+        "[Unit]\n\
+         Description=Chrome Lens OCR daemon\n\
+         After=network-online.target\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         ExecStart={exec_start}\n\
+         Restart=on-failure\n\
+         RestartSec=3\n\
+         \n\
+         [Install]\n\
+         WantedBy=default.target\n"
+    )
+}
+
+/// Renders a macOS LaunchAgent property list (`.plist`).
+pub fn render_launch_agent(exe: &Path, args: &[&str], log_path: &Path) -> String {
+    let mut program_args = String::new();
+    program_args.push_str(&format!(
+        "        <string>{}</string>\n",
+        xml_escape(&exe.to_string_lossy())
+    ));
+    for arg in args {
+        program_args.push_str(&format!("        <string>{}</string>\n", xml_escape(arg)));
+    }
+    let escaped_log = xml_escape(&log_path.to_string_lossy());
+
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+             <key>Label</key>\n\
+             <string>{LAUNCH_AGENT_LABEL}</string>\n\
+             <key>ProgramArguments</key>\n\
+             <array>\n\
+         {program_args}    </array>\n\
+             <key>RunAtLoad</key>\n\
+             <true/>\n\
+             <key>KeepAlive</key>\n\
+             <dict>\n\
+                 <key>SuccessfulExit</key>\n\
+                 <false/>\n\
+             </dict>\n\
+             <key>StandardOutPath</key>\n\
+             <string>{escaped_log}</string>\n\
+             <key>StandardErrorPath</key>\n\
+             <string>{escaped_log}</string>\n\
+         </dict>\n\
+         </plist>\n"
+    )
+}
+
+/// Installs the login autostart item for `exe` and returns its path.
+pub fn install_service(exe: &Path) -> Result<PathBuf> {
+    let target = login_item_path();
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    }
+
+    #[cfg(windows)]
+    {
+        install_windows_shortcut(&target, exe)?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let log_path = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Library")
+            .join("Logs")
+            .join(format!("{SERVICE_NAME}.log"));
+        let plist = render_launch_agent(exe, &["--serve", "--service"], &log_path);
+        fs::write(&target, plist)
+            .with_context(|| format!("failed to write {}", target.display()))?;
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let unit = render_systemd_unit(exe, &["--serve", "--service"]);
+        fs::write(&target, unit)
+            .with_context(|| format!("failed to write {}", target.display()))?;
+    }
+
+    Ok(target)
+}
+
+/// Removes the login autostart item if present. Returns `true` if a file was removed.
+pub fn uninstall_service() -> Result<bool> {
+    let path = login_item_path();
+    if !path.exists() {
+        return Ok(false);
+    }
+    fs::remove_file(&path).with_context(|| format!("failed to remove {}", path.display()))?;
+    Ok(true)
+}
+
+/// Returns `true` if the login autostart item exists on disk.
+pub fn is_installed() -> bool {
+    login_item_path().exists()
+}
+
+#[cfg(windows)]
+fn install_windows_shortcut(shortcut_path: &Path, exe: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    use anyhow::bail;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let conhost = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("conhost.exe"))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("conhost.exe"));
+
+    let exe_str = exe.to_string_lossy();
+    let arguments = format!("--headless \"{exe_str}\" --serve --service");
+    let work_dir = exe
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let script = format!(
+        "$ws = New-Object -ComObject WScript.Shell; \
+         $s = $ws.CreateShortcut({}); \
+         $s.TargetPath = {}; \
+         $s.Arguments = {}; \
+         $s.WorkingDirectory = {}; \
+         $s.WindowStyle = 7; \
+         $s.Description = 'Chrome Lens OCR background daemon'; \
+         $s.Save()",
+        ps_quote(&shortcut_path.to_string_lossy()),
+        ps_quote(&conhost.to_string_lossy()),
+        ps_quote(&arguments),
+        ps_quote(&work_dir),
+    );
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .context("failed to invoke powershell to create Startup shortcut")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "powershell failed to create Startup shortcut (status {}): {}",
+            output.status,
+            stderr.trim()
+        );
+    }
+
+    if !shortcut_path.exists() {
+        bail!(
+            "shortcut was not created at {}",
+            shortcut_path.display()
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ps_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn systemd_quote(value: &str) -> String {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$'))
+    {
+        let escaped = value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "$$");
+        format!("\"{escaped}\"")
+    } else {
+        value.to_owned()
+    }
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn constants_match_expected_names() {
+        assert_eq!(SHORTCUT_NAME, "Chrome Lens OCR daemon.lnk");
+        assert_eq!(SERVICE_NAME, "chrome-lens-ocr");
+        assert_eq!(LAUNCH_AGENT_LABEL, "com.bropines.chrome-lens-ocr");
+    }
+
+    #[test]
+    fn login_item_path_ends_with_expected_filename() {
+        let path = login_item_path();
+        let file_name = path.file_name().and_then(|s| s.to_str()).unwrap();
+        #[cfg(windows)]
+        assert_eq!(file_name, SHORTCUT_NAME);
+        #[cfg(target_os = "macos")]
+        assert_eq!(file_name, format!("{LAUNCH_AGENT_LABEL}.plist"));
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        assert_eq!(file_name, format!("{SERVICE_NAME}.service"));
+    }
+
+    #[test]
+    fn render_systemd_unit_quotes_paths_with_spaces() {
+        let unit = render_systemd_unit(
+            Path::new("/opt/my tools/chrome_lens_ocr"),
+            &["--serve", "--service"],
+        );
+        assert!(unit.contains("[Unit]"));
+        assert!(unit.contains("[Service]"));
+        assert!(unit.contains("ExecStart=\"/opt/my tools/chrome_lens_ocr\" --serve --service"));
+        assert!(unit.contains("Restart=on-failure"));
+        assert!(unit.contains("WantedBy=default.target"));
+    }
+
+    #[test]
+    fn render_launch_agent_escapes_xml() {
+        let plist = render_launch_agent(
+            Path::new("/Users/a&b/bin/chrome_lens_ocr"),
+            &["--serve", "--service"],
+            Path::new("/Users/a&b/Library/Logs/lens.log"),
+        );
+        assert!(plist.contains(&format!("<string>{LAUNCH_AGENT_LABEL}</string>")));
+        assert!(plist.contains("<string>/Users/a&amp;b/bin/chrome_lens_ocr</string>"));
+        assert!(plist.contains("<string>--serve</string>"));
+        assert!(plist.contains("<string>--service</string>"));
+        assert!(plist.contains("<string>/Users/a&amp;b/Library/Logs/lens.log</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
+    }
+}

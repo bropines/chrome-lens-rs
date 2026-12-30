@@ -29,10 +29,24 @@ sha1_smol = "1.0"
 # image itself gets whatever it asks for anyway, since features unify.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
-reqwest = { version = "0.12", features = ["rustls-tls", "http2"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "socks"], optional = true }
 tokio = { version = "1", features = ["rt", "macros"], optional = true }
 env_logger = { version = "0.11", optional = true }
+serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
+base64 = { version = "0.22", optional = true }
+subtle = { version = "2.6", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 default = ["client", "bin", "extra-formats"]
@@ -43,11 +57,27 @@ default = ["client", "bin", "extra-formats"]
 # one (reqwest pulls hyper, tokio and the TLS stack with it).
 client = ["dep:reqwest", "dep:tokio"]
 
-# The `chrome_lens_ocr` CLI and the `update-protos` tool.
-bin = ["client", "dep:env_logger", "dep:serde_json", "tokio/full"]
+# The `chrome_lens_ocr` CLI, local HTTP daemon, service/ShareX tools, and `update-protos`.
+bin = [
+    "client",
+    "dep:env_logger",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:base64",
+    "dep:subtle",
+    "dep:windows-sys",
+    "tokio/full",
+]
 
 # Decoders beyond jpeg and png, for input images.
 extra-formats = ["image/webp", "image/gif", "image/bmp"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
 
 [[bin]]
 name = "chrome_lens_ocr"

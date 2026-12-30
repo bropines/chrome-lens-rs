@@ -4,6 +4,8 @@ Google Lens OCR and translation from Rust, through the same `crupload` endpoint
 Chromium's lens overlay uses. No Google account, no API key of your own, no
 headless browser.
 
+> Want raw speed, a single ~3 MB native binary, and ~3 MB of background RAM? You're in the right place. Prefer Python, overlay/manga rendering, or feeling like a "clever little sunshine"? Grab **[chrome-lens-py](https://github.com/bropines/chrome-lens-py)** instead 😉.
+
 ```rust
 use chrome_lens_ocr::{LensClient, ScanOptions};
 
@@ -269,3 +271,83 @@ by Google. It can break without notice, Google's terms of service apply to how
 you use it, and images you scan are uploaded to Google's servers.
 
 [tokio-rs/prost#1031]: https://github.com/tokio-rs/prost/issues/1031
+
+
+## Standalone CLI, Daemon & Installers
+
+`chrome_lens_ocr` ships as a **single native binary** (no Python, no `uv`/venv, no OpenSSL DLLs), compatible with `chrome-lens-py`'s `~/.config/chrome-lens-py/config.json`, `service.json`, and ShareX custom uploader (`/v1/ocr/raw`).
+
+### Install
+
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/bropines/chrome-lens-rs/master/scripts/install.ps1 | iex
+  # Or from a local build:
+  .\scripts\install.ps1 -LocalExe .\dist\chrome_lens_ocr.exe -InstallService -SetupShareX
+  ```
+- **Windows (Scoop):** `bucket/chrome-lens-ocr.json`
+- **macOS / Linux (Homebrew):**
+  ```sh
+  brew install bropines/tap/chrome-lens-ocr
+  ```
+- **macOS / Linux (shell):**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/bropines/chrome-lens-rs/master/scripts/install.sh | sh
+  ```
+
+### Commands
+
+```text
+chrome_lens_ocr <image...> [options]
+chrome_lens_ocr serve [--service | --auto] [--host H] [--port P] [--token T] [--allow-origin O]
+chrome_lens_ocr daemon [status | stop]
+chrome_lens_ocr service [install | uninstall | status]
+chrome_lens_ocr sharex [--mode uploader|sxcu] [--port P]
+chrome_lens_ocr config [show | path]
+chrome_lens_ocr status
+chrome_lens_ocr version
+```
+
+Common flags:
+- `--lang <code>` — OCR language (omitted = not stated, like Chromium)
+- `-t, --to, --translate <code>` — target translation language
+- `--from, --translate-from <code>` — source language
+- `--proxy <url>` — HTTP/HTTPS/SOCKS proxy (overrides `config.json` / `LENS_PROXY`)
+- `--format text|json|jsonl|oneline|hocr|tsv` (`--oneline`, `-b`, `-ol`, `--get-coords`)
+- `-sx, --sharex` — copy recognized/translated text to clipboard (Win32 native / `pbcopy` / `wl-copy` / `xclip`)
+- `--concurrency <1..30>` — parallel batch OCR across multiple images
+- `-q, --quiet` — suppress metadata lines on stderr
+
+### Local HTTP Daemon (ShareX-compatible)
+
+Endpoints:
+- `GET /health`, `GET /` — liveness (no token required)
+- `GET /v1/version` — version & capabilities
+- `POST /v1/ocr/raw` — raw image bytes (`image/png|jpeg|webp|bmp`), query params `translate_to`, `translate_from`, `ocr_language`, `format=text|json`
+- `POST /v1/ocr` — JSON (`image_b64` or loopback-only `image` path)
+- `GET /v1/status`, `POST /v1/shutdown` — managed mode (`--service` / `--auto`), Bearer token required
+
+Security defaults: `X-Request-ID` echoed on every response, constant-time Bearer token check, strict `Origin` allowlist (empty by default), `32 MiB` body cap, `Transfer-Encoding` rejected.
+
+### Footprint vs `chrome-lens-py`
+
+Measured on Windows 11 (x64):
+
+| Metric | `chrome-lens-py` v4.1.0 | `chrome-lens-rs` v0.6.0 |
+|---|---|---|
+| Artifact | Python + `uv` + venv + `pythonw.exe` | 1 `.exe` (~6.6 MB) |
+| Background processes | 2 (`supervisor` + `daemon`) | 1 |
+| Private RAM | 42.8 MB | 3.0 MB |
+| Working Set RAM | 67.9 MB | 17.5 MB |
+| Cold start | ~5 s | < 0.5 s |
+
+## Related projects
+
+- **[chrome-lens-py](https://github.com/bropines/chrome-lens-py)** — Python library, CLI, HTTP daemon, and overlay/manga renderer (grab it if you prefer Python or need in-image translation rendering).
+- **[chrome-lens-userscript](https://github.com/bropines/chrome-lens-userscript)** — self-contained Tampermonkey userscript for in-place image translation (no server).
+- **[seenly](https://github.com/bropines/seenly)** — Kotlin Multiplatform in-place image, screenshot, manga, and screen translator (Lens protocol).
+- **[seenly-desktop](https://github.com/bropines/seenly-desktop)** — in-place Google Lens screen translator overlay for Windows games (Rust + `chrome-lens-rs`).
+- **[glossa](https://github.com/bropines/glossa)** — fast, small desktop translator in Rust (Windows, macOS, Linux) with Google Lens OCR, dictionaries, and AI translators.
+- **[google-screen-ai-wraper](https://github.com/bropines/google-screen-ai-wraper)** — Python wrapper and CLI for Google's local ScreenAI OCR.
+- **[oneocr-onnx-python](https://github.com/bropines/oneocr-onnx-python)** — pure Python + ONNX Runtime implementation of Windows 11 Snipping Tool OCR.
+- **[homebrew-tap](https://github.com/bropines/homebrew-tap)** — Homebrew tap for `lens-scan` and `chrome-lens-ocr`.

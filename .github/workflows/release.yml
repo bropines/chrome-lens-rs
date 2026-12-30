@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            bin: chrome_lens_ocr.exe
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: tar.gz
+            bin: chrome_lens_ocr
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            bin: chrome_lens_ocr
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            bin: chrome_lens_ocr
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            bin: chrome_lens_ocr
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package artifact (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}"
+          if (-not $version.StartsWith("v")) { $version = "dev" }
+          $name = "chrome_lens_ocr-$version-${{ matrix.target }}"
+          $dist = "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $stage = Join-Path $dist $name
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" $stage
+          Copy-Item "LICENSE", "README.md" $stage
+          $archive = Join-Path $dist "$name.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content -Path "$archive.sha256" -NoNewline
+
+      - name: Package artifact (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          version="${{ github.ref_name }}"
+          if [[ "$version" != v* ]]; then version="dev"; fi
+          name="chrome_lens_ocr-${version}-${{ matrix.target }}"
+          dist="dist"
+          mkdir -p "${dist}/${name}"
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${dist}/${name}/"
+          cp LICENSE README.md "${dist}/${name}/"
+          tar -C "${dist}" -czf "${dist}/${name}.tar.gz" "${name}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "${dist}" && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          else
+            (cd "${dist}" && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.zip
+            artifacts/*.tar.gz
+            artifacts/*.sha256
+          generate_release_notes: true
+
+  bump-homebrew-tap:
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+    steps:
+      - name: Skip if TAP_TOKEN is not configured
+        id: check
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::TAP_TOKEN is not set; leaving bropines/homebrew-tap unchanged."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out chrome-lens-rs
+        if: steps.check.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          path: source
+
+      - name: Check out bropines/homebrew-tap
+        if: steps.check.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: bropines/homebrew-tap
+          token: ${{ secrets.TAP_TOKEN }}
+          path: tap
+
+      - name: Copy template if formula is missing and bump checksums
+        if: steps.check.outputs.run == 'true'
+        run: |
+          mkdir -p tap/Formula
+          if [ ! -f tap/Formula/chrome-lens-ocr.rb ]; then
+            cp source/Formula/chrome-lens-ocr.rb tap/Formula/chrome-lens-ocr.rb
+          fi
+          python3 source/scripts/bump_tap_formula.py "${{ github.ref_name }}" tap/Formula/chrome-lens-ocr.rb
+
+      - name: Commit and push tap formula
+        if: steps.check.outputs.run == 'true'
+        working-directory: tap
+        run: |
+          if git diff --quiet Formula/chrome-lens-ocr.rb; then
+            echo "Formula already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/chrome-lens-ocr.rb
+          git commit -m "chrome-lens-ocr ${{ github.ref_name }}"
+          git push
