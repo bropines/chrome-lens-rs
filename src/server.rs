@@ -5,6 +5,7 @@
 //! `X-Request-ID` propagation, and bearer-token authentication.
 
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -166,6 +167,25 @@ impl HttpResponse {
 struct OcrJsonRequest {
     image_b64: Option<String>,
     image: Option<String>,
+    ocr_language: Option<String>,
+    translate_to: Option<String>,
+    translate_from: Option<String>,
+    preserve_line_breaks: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RegionBox {
+    center_x: f32,
+    center_y: f32,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Debug, Deserialize)]
+struct RegionJsonRequest {
+    image_b64: Option<String>,
+    image: Option<String>,
+    region: RegionBox,
     ocr_language: Option<String>,
     translate_to: Option<String>,
     translate_from: Option<String>,
@@ -733,6 +753,12 @@ async fn dispatch(req: HttpRequest, state: &AppState) -> HttpResponse {
             }
             handle_ocr_json(req, state).await
         }
+        ("POST", "/v1/region") => {
+            if let Err(resp) = authorize(&req, state) {
+                return resp;
+            }
+            handle_ocr_region(req, state).await
+        }
         ("GET", "/v1/status") => {
             if state.config.managed.is_none() {
                 return HttpResponse::error_json(404, "Not Found", "not found");
@@ -942,6 +968,170 @@ async fn handle_ocr_json(req: HttpRequest, state: &AppState) -> HttpResponse {
     }
 }
 
+fn validate_region(region: &RegionBox) -> std::result::Result<(), &'static str> {
+    if !region.center_x.is_finite()
+        || !region.center_y.is_finite()
+        || !region.width.is_finite()
+        || !region.height.is_finite()
+    {
+        return Err("region values must be finite numbers");
+    }
+    if !(0.0..=1.0).contains(&region.center_x) || !(0.0..=1.0).contains(&region.center_y) {
+        return Err("region center_x and center_y must be within 0..=1");
+    }
+    if !(0.0..=1.0).contains(&region.width)
+        || !(0.0..=1.0).contains(&region.height)
+        || region.width <= 0.0
+        || region.height <= 0.0
+    {
+        return Err("region width and height must be greater than 0 and at most 1");
+    }
+    Ok(())
+}
+
+fn crop_image_to_region(
+    bytes: &[u8],
+    region: &RegionBox,
+) -> std::result::Result<Vec<u8>, HttpResponse> {
+    let img = image::load_from_memory(bytes).map_err(|err| {
+        HttpResponse::error_json(400, "Bad Request", format!("invalid image: {err}"))
+    })?;
+    let (img_w, img_h) = (img.width(), img.height());
+    if img_w == 0 || img_h == 0 {
+        return Err(HttpResponse::error_json(
+            400,
+            "Bad Request",
+            "image has zero dimensions",
+        ));
+    }
+
+    let fw = img_w as f32;
+    let fh = img_h as f32;
+    let left = ((region.center_x - region.width * 0.5) * fw)
+        .floor()
+        .clamp(0.0, fw) as u32;
+    let top = ((region.center_y - region.height * 0.5) * fh)
+        .floor()
+        .clamp(0.0, fh) as u32;
+    let right = ((region.center_x + region.width * 0.5) * fw)
+        .ceil()
+        .clamp(0.0, fw) as u32;
+    let bottom = ((region.center_y + region.height * 0.5) * fh)
+        .ceil()
+        .clamp(0.0, fh) as u32;
+
+    if right <= left || bottom <= top {
+        return Err(HttpResponse::error_json(
+            400,
+            "Bad Request",
+            "cropped region is empty",
+        ));
+    }
+
+    let cropped = img.crop_imm(left, top, right - left, bottom - top);
+    let mut out = Vec::new();
+    cropped
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|err| {
+            HttpResponse::error_json(
+                500,
+                "Internal Server Error",
+                format!("failed to encode cropped region: {err}"),
+            )
+        })?;
+    Ok(out)
+}
+
+async fn handle_ocr_region(req: HttpRequest, state: &AppState) -> HttpResponse {
+    let ctype = content_type_essence(req.headers.get("content-type").map(String::as_str))
+        .to_ascii_lowercase();
+    if ctype != "application/json" {
+        return HttpResponse::error_json(
+            415,
+            "Unsupported Media Type",
+            "expected application/json",
+        );
+    }
+
+    let payload: RegionJsonRequest = match serde_json::from_slice(&req.body) {
+        Ok(p) => p,
+        Err(err) => {
+            return HttpResponse::error_json(
+                400,
+                "Bad Request",
+                format!("invalid JSON body: {err}"),
+            );
+        }
+    };
+
+    if let Err(msg) = validate_region(&payload.region) {
+        return HttpResponse::error_json(400, "Bad Request", msg);
+    }
+
+    let mut options = ScanOptions::default();
+    if let Some(lang) = payload.ocr_language.filter(|s| !s.is_empty()) {
+        options.ocr_language = Some(lang);
+    }
+    if let Some(to) = payload.translate_to.filter(|s| !s.is_empty()) {
+        options.target_language = Some(to);
+    }
+    if let Some(from) = payload.translate_from.filter(|s| !s.is_empty()) {
+        options.source_language = Some(from);
+    }
+    let _preserve_line_breaks = payload.preserve_line_breaks.unwrap_or(true);
+
+    let image_bytes = if let Some(b64) = payload.image_b64.filter(|s| !s.is_empty()) {
+        let stripped = b64
+            .split_once(',')
+            .filter(|(prefix, _)| prefix.starts_with("data:") && prefix.ends_with(";base64"))
+            .map(|(_, data)| data)
+            .unwrap_or(&b64);
+        match BASE64_STANDARD.decode(stripped.trim()) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return HttpResponse::error_json(
+                    400,
+                    "Bad Request",
+                    format!("invalid image_b64: {err}"),
+                );
+            }
+        }
+    } else if let Some(path) = payload.image.filter(|s| !s.is_empty()) {
+        if !state.is_loopback_bind {
+            return HttpResponse::error_json(
+                403,
+                "Forbidden",
+                "local image paths are only allowed on loopback bindings",
+            );
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return HttpResponse::error_json(
+                    400,
+                    "Bad Request",
+                    format!("failed to read image: {err}"),
+                );
+            }
+        }
+    } else {
+        return HttpResponse::error_json(400, "Bad Request", "provide either image_b64 or image");
+    };
+
+    let cropped = match crop_image_to_region(&image_bytes, &payload.region) {
+        Ok(bytes) => bytes,
+        Err(resp) => return resp,
+    };
+
+    match state.client.scan_bytes(&cropped, &options).await {
+        Ok(page) => HttpResponse::json(200, "OK", &PageJsonResponse::from(page)),
+        Err(err) => {
+            log::error!("OCR region error: {err:#}");
+            HttpResponse::error_json(502, "Bad Gateway", format!("{err:#}"))
+        }
+    }
+}
+
 async fn write_http_response(
     stream: &mut TcpStream,
     resp: HttpResponse,
@@ -1120,6 +1310,61 @@ mod tests {
         )
         .await;
         assert!(resp.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        state.shutdown.notify_waiters();
+    }
+
+    #[tokio::test]
+    async fn region_endpoint_validation() {
+        let cfg = ServerConfig {
+            token: Some("secret-token".to_owned()),
+            ..Default::default()
+        };
+        let (addr, state) = spawn_test_server(cfg).await;
+
+        // 401 without valid bearer token
+        let unauth = send_raw(
+            addr,
+            "POST /v1/region HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .await;
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized\r\n"));
+
+        // 415 with non-JSON content type
+        let bad_ct = send_raw(
+            addr,
+            "POST /v1/region HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi",
+        )
+        .await;
+        assert!(bad_ct.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"));
+
+        // 400 when region field is missing
+        let missing = r#"{"image_b64":"AAAA"}"#;
+        let missing_req = format!(
+            "POST /v1/region HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{missing}",
+            missing.len()
+        );
+        let missing_resp = send_raw(addr, &missing_req).await;
+        assert!(missing_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+
+        // 400 when region has invalid dimensions
+        let invalid_cases = [
+            r#"{"image_b64":"AAAA","region":{"center_x":0.5,"center_y":0.5,"width":0.0,"height":0.5}}"#,
+            r#"{"image_b64":"AAAA","region":{"center_x":0.5,"center_y":0.5,"width":0.5,"height":-0.2}}"#,
+            r#"{"image_b64":"AAAA","region":{"center_x":1.5,"center_y":0.5,"width":0.5,"height":0.5}}"#,
+            r#"{"image_b64":"AAAA","region":{"center_x":0.5,"center_y":0.5,"width":1.1,"height":0.5}}"#,
+        ];
+        for body in invalid_cases {
+            let req = format!(
+                "POST /v1/region HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let resp = send_raw(addr, &req).await;
+            assert!(
+                resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+                "expected 400 for body {body}, got {resp}"
+            );
+        }
+
         state.shutdown.notify_waiters();
     }
 }

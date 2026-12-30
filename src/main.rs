@@ -394,6 +394,61 @@ async fn cmd_status() -> ExitCode {
 async fn cmd_daemon(action: &str) -> ExitCode {
     match action {
         "status" => cmd_status().await,
+        "start" => {
+            if let Some(info) = runtime::read_daemon()
+                && runtime::pid_alive(info.pid)
+                && runtime::http_health_check(&info.address).await
+            {
+                println!(
+                    "daemon: already running (pid {}, {})",
+                    info.pid, info.address
+                );
+                return ExitCode::SUCCESS;
+            }
+            let Ok(exe) = std::env::current_exe() else {
+                eprintln!("chrome_lens_ocr: could not determine current executable path");
+                return ExitCode::FAILURE;
+            };
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(["--serve", "--service"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            if let Err(err) = cmd.spawn() {
+                eprintln!("chrome_lens_ocr: failed to spawn daemon: {err}");
+                return ExitCode::FAILURE;
+            }
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                if let Some(info) = runtime::read_daemon()
+                    && runtime::http_health_check(&info.address).await
+                {
+                    println!("daemon: started (pid {}, {})", info.pid, info.address);
+                    return ExitCode::SUCCESS;
+                }
+            }
+            eprintln!("chrome_lens_ocr: daemon spawned but did not answer /health in time");
+            ExitCode::FAILURE
+        }
+        "restart" => {
+            if let Some(info) = runtime::read_daemon()
+                && runtime::pid_alive(info.pid)
+            {
+                let _ = runtime::send_shutdown(&info).await;
+                for _ in 0..20 {
+                    if !runtime::pid_alive(info.pid) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+            Box::pin(cmd_daemon("start")).await
+        }
         "stop" => match runtime::read_daemon() {
             Some(info) => match runtime::send_shutdown(&info).await {
                 Ok(true) => {
@@ -415,7 +470,9 @@ async fn cmd_daemon(action: &str) -> ExitCode {
             }
         },
         other => {
-            eprintln!("chrome_lens_ocr: unknown daemon action '{other}' (expected status|stop)");
+            eprintln!(
+                "chrome_lens_ocr: unknown daemon action '{other}' (expected status|start|stop|restart)"
+            );
             ExitCode::from(EXIT_USAGE)
         }
     }

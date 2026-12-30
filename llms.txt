@@ -1,0 +1,21 @@
+# chrome-lens-rs
+
+> Fast, single-binary Google Lens OCR, translation, and ShareX-compatible HTTP daemon in Rust.
+
+## Key Files
+- `Cargo.toml`: Crate features (`client`, `bin`, `extra-formats`) and release profile (`opt-level = "z"`, `lto = true`, `panic = "abort"`, `strip = true`).
+- `src/lib.rs`: Core `LensClient`, `ScanOptions`, `Page`, `parse_response_bytes`, `request_body`, `request_headers`.
+- `src/search.rs`: Google Lens visual and AI Mode search URL flow.
+- `src/identity.rs`: Optional signed-in `SAPISIDHASH` cookie authentication.
+- `src/server.rs`: Zero-framework HTTP/1.1 daemon (`/health`, `/v1/version`, `/v1/ocr/raw`, `/v1/ocr`, `/v1/region`, `/v1/status`, `/v1/shutdown`).
+- `src/runtime.rs`: State/data paths, `daemon.json`, `service.json`, PID checks, Bearer auth helpers.
+- `src/config.rs`: `~/.config/chrome-lens-py/config.json` and `LENS_*` env layering (`CLI > config.json > LENS_* > defaults`).
+- `src/service.rs`: Windows Startup `.lnk`, macOS LaunchAgent, Linux systemd `--user`.
+- `src/sharex.rs`: ShareX `UploadersConfig.json` patcher and `.sxcu` generator.
+- `scripts/install.ps1`, `scripts/install.sh`: Native installers.
+- `Formula/chrome-lens-ocr.rb`: Homebrew formula template for `bropines/homebrew-tap`.
+
+## Commands
+- Test: `cargo test`
+- Lint: `cargo fmt --all --check && cargo clippy --all-targets -- -D warnings`
+- Build release: `cargo build --release --bin chrome_lens_ocr`

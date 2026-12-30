@@ -145,6 +145,7 @@ pub fn install_service(exe: &Path) -> Result<PathBuf> {
         let plist = render_launch_agent(exe, &["--serve", "--service"], &log_path);
         fs::write(&target, plist)
             .with_context(|| format!("failed to write {}", target.display()))?;
+        bootstrap_launch_agent(&target)?;
     }
 
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -152,6 +153,8 @@ pub fn install_service(exe: &Path) -> Result<PathBuf> {
         let unit = render_systemd_unit(exe, &["--serve", "--service"]);
         fs::write(&target, unit)
             .with_context(|| format!("failed to write {}", target.display()))?;
+        #[cfg(target_os = "linux")]
+        enable_systemd_unit()?;
     }
 
     Ok(target)
@@ -163,7 +166,18 @@ pub fn uninstall_service() -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
+
+    #[cfg(target_os = "linux")]
+    disable_systemd_unit();
+
+    #[cfg(target_os = "macos")]
+    bootout_launch_agent(&path);
+
     fs::remove_file(&path).with_context(|| format!("failed to remove {}", path.display()))?;
+
+    #[cfg(target_os = "linux")]
+    reload_systemd_user();
+
     Ok(true)
 }
 
@@ -228,6 +242,144 @@ fn install_windows_shortcut(shortcut_path: &Path, exe: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn enable_systemd_unit() -> Result<()> {
+    let unit_name = format!("{SERVICE_NAME}.service");
+    let commands: [&[&str]; 2] = [
+        &["--user", "daemon-reload"],
+        &["--user", "enable", "--now", unit_name.as_str()],
+    ];
+    for args in commands {
+        match std::process::Command::new("systemctl").args(args).output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stderr = stderr.trim();
+                if is_systemd_unavailable(stderr) {
+                    eprintln!(
+                        "warning: systemd user session unavailable; skipped `systemctl {}`: {stderr}",
+                        args.join(" ")
+                    );
+                    return Ok(());
+                }
+                anyhow::bail!(
+                    "`systemctl {}` failed (status {}): {stderr}",
+                    args.join(" "),
+                    output.status
+                );
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("warning: `systemctl` not found; skipped enabling {unit_name}");
+                return Ok(());
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("failed to run `systemctl {}`", args.join(" ")));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn disable_systemd_unit() {
+    let unit_name = format!("{SERVICE_NAME}.service");
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "disable", "--now", unit_name.as_str()])
+        .output();
+}
+
+#[cfg(target_os = "linux")]
+fn reload_systemd_user() {
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "daemon-reload"])
+        .output();
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_systemd_unavailable(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("failed to connect to bus")
+        || lower.contains("failed to connect to user scope bus")
+        || lower.contains("no such file or directory")
+        || lower.contains("system has not been booted with systemd")
+        || lower.contains("not supported")
+}
+
+#[cfg(target_os = "macos")]
+fn bootstrap_launch_agent(plist_path: &Path) -> Result<()> {
+    let domain = current_gui_domain()?;
+
+    // Ignore non-zero status if the agent is not currently loaded.
+    let _ = std::process::Command::new("launchctl")
+        .arg("bootout")
+        .arg(&domain)
+        .arg(plist_path)
+        .output();
+
+    let output = std::process::Command::new("launchctl")
+        .arg("bootstrap")
+        .arg(&domain)
+        .arg(plist_path)
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to invoke `launchctl bootstrap {domain} {}`",
+                plist_path.display()
+            )
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!(
+            "`launchctl bootstrap {domain} {}` failed (status {}): {}",
+            plist_path.display(),
+            output.status,
+            stderr.trim()
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn bootout_launch_agent(plist_path: &Path) {
+    if let Ok(domain) = current_gui_domain() {
+        let _ = std::process::Command::new("launchctl")
+            .arg("bootout")
+            .arg(&domain)
+            .arg(plist_path)
+            .output();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn current_gui_domain() -> Result<String> {
+    let output = std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .context("failed to run `id -u` to determine macOS GUI domain")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!(
+            "`id -u` failed (status {}): {}",
+            output.status,
+            stderr.trim()
+        );
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    format_gui_domain(&stdout)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn format_gui_domain(uid: &str) -> Result<String> {
+    let trimmed = uid.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        anyhow::bail!("invalid numeric uid from `id -u`: {trimmed:?}");
+    }
+    Ok(format!("gui/{trimmed}"))
 }
 
 #[cfg(windows)]
@@ -311,5 +463,25 @@ mod tests {
         assert!(plist.contains("<string>--service</string>"));
         assert!(plist.contains("<string>/Users/a&amp;b/Library/Logs/lens.log</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>"));
+    }
+
+    #[test]
+    fn detects_unavailable_systemd_user_session() {
+        assert!(is_systemd_unavailable(
+            "Failed to connect to bus: No medium found"
+        ));
+        assert!(is_systemd_unavailable(
+            "System has not been booted with systemd as init system"
+        ));
+        assert!(!is_systemd_unavailable(
+            "Failed to enable unit: Invalid argument"
+        ));
+    }
+
+    #[test]
+    fn formats_macos_gui_domain() {
+        assert_eq!(format_gui_domain("501\n").unwrap(), "gui/501");
+        assert!(format_gui_domain("").is_err());
+        assert!(format_gui_domain("not-a-uid").is_err());
     }
 }
