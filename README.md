@@ -1,8 +1,13 @@
 # chrome-lens-rs
 
+[![Release](https://img.shields.io/github/v/release/bropines/chrome-lens-rs?color=f74c00)](https://github.com/bropines/chrome-lens-rs/releases)
+[![CI](https://github.com/bropines/chrome-lens-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/bropines/chrome-lens-rs/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.90%2B-orange.svg)](Cargo.toml)
+
 > Fast, single-binary Google Lens OCR, translation, and ShareX-compatible HTTP daemon in Rust. Uses the Chromium `crupload` protobuf endpoint — no Google account, no API key, no headless browser.
 
-Prefer Python, overlay/manga rendering, or feeling like a "clever little sunshine"? Use **[chrome-lens-py](https://github.com/bropines/chrome-lens-py)** instead 😉.
+Prefer Python, full manga/RTL rendering, or feeling like a "clever little sunshine"? Use **[chrome-lens-py](https://github.com/bropines/chrome-lens-py)** instead 😉.
 
 ## Why Rust
 
@@ -15,6 +20,29 @@ Measured on Windows 11 (x64):
 | Private RAM | `42.8 MB` | `2.8 MB` |
 | Working Set RAM | `67.9 MB` | `11.6 MB` |
 | Cold start | `~5 s` | `< 0.5 s` |
+
+```mermaid
+xychart-beta
+    title "Idle RAM on Windows 11 (MB, lower is better)"
+    x-axis ["Private RAM", "Working Set RAM"]
+    y-axis "MB" 0 --> 75
+    bar [42.8, 67.9]
+    bar [2.8, 11.6]
+```
+
+> Legend: 1st bar = `chrome-lens-py v4.1.0` · 2nd bar = `chrome-lens-rs v0.7.0`
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A["ShareX / CLI / Scripts"] -->|"POST /v1/ocr/raw"| B["chrome_lens_ocr (HTTP/1.1)"]
+    B --> C["image_processor (JPEG q=40)"]
+    C --> D["prost protobuf request"]
+    D -->|"HTTP/2 + rustls"| E["Google Lens crupload"]
+    E --> D
+    D --> F["text / json / jsonl / hocr / tsv / clipboard"]
+```
 
 ## Install
 

@@ -8,6 +8,8 @@ mod clipboard;
 mod config;
 mod formats;
 #[allow(dead_code)]
+mod overlay;
+#[allow(dead_code)]
 mod retry;
 #[allow(dead_code)]
 mod runtime;
@@ -118,6 +120,7 @@ struct ScanArgs {
     get_coords: bool,
     quiet: bool,
     sharex_copy: bool,
+    translate_out: Option<PathBuf>,
 }
 
 fn next_value(argv: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
@@ -202,6 +205,7 @@ fn parse_args() -> Result<Command, String> {
     let mut get_coords = false;
     let mut quiet = false;
     let mut sharex_copy = false;
+    let mut translate_out = None;
 
     let mut argv = raw.into_iter();
     while let Some(arg) = argv.next() {
@@ -238,6 +242,9 @@ fn parse_args() -> Result<Command, String> {
             "--get-coords" => get_coords = true,
             "-q" | "--quiet" => quiet = true,
             "-sx" | "--sharex" => sharex_copy = true,
+            "-to" | "--translate-out" => {
+                translate_out = Some(PathBuf::from(next_value(&mut argv, &arg)?));
+            }
             "--concurrency" => {
                 let v = next_value(&mut argv, "--concurrency")?;
                 let n = v
@@ -283,6 +290,7 @@ fn parse_args() -> Result<Command, String> {
         get_coords,
         quiet,
         sharex_copy,
+        translate_out,
     }))
 }
 
@@ -711,6 +719,35 @@ async fn cmd_scan(args: ScanArgs) -> ExitCode {
                             .clone()
                             .unwrap_or_else(|| page.full_text.clone()),
                     );
+                }
+                if let Some(out_path) = &args.translate_out {
+                    let is_svg = out_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+                    let write_res = if is_svg {
+                        std::fs::write(out_path, overlay::render_overlay_svg(&page, None))
+                            .map_err(anyhow::Error::from)
+                    } else {
+                        std::fs::read(&img)
+                            .map_err(anyhow::Error::from)
+                            .and_then(|bytes| {
+                                overlay::render_overlay_png(
+                                    &bytes,
+                                    &page,
+                                    &overlay::OverlayOptions::default(),
+                                )
+                            })
+                            .and_then(|png| {
+                                std::fs::write(out_path, png).map_err(anyhow::Error::from)
+                            })
+                    };
+                    if let Err(err) = write_res {
+                        eprintln!(
+                            "chrome_lens_ocr: overlay write failed ({}): {err:#}",
+                            out_path.display()
+                        );
+                    }
                 }
                 if !quiet && fmt == OutputFormat::Text {
                     if let Some(language) = &page.language {

@@ -186,6 +186,35 @@ pub fn is_installed() -> bool {
     login_item_path().exists()
 }
 
+/// Selects the Windows Startup shortcut target and arguments for `exe`.
+///
+/// Prefers a sibling windowless `chrome_lens_daemon.exe` launcher when present
+/// so no `conhost.exe --headless` wrapper process is spawned at login.
+#[cfg(any(windows, test))]
+fn windows_launch_target(exe: &Path) -> (PathBuf, Vec<String>) {
+    if let Some(dir) = exe.parent() {
+        let daemon = dir.join("chrome_lens_daemon.exe");
+        if daemon.exists() {
+            return (daemon, vec!["--serve".into(), "--service".into()]);
+        }
+    }
+
+    let conhost = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("conhost.exe"))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("conhost.exe"));
+    let exe_arg = format!("\"{}\"", exe.to_string_lossy());
+    (
+        conhost,
+        vec![
+            "--headless".into(),
+            exe_arg,
+            "--serve".into(),
+            "--service".into(),
+        ],
+    )
+}
+
 #[cfg(windows)]
 fn install_windows_shortcut(shortcut_path: &Path, exe: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
@@ -195,13 +224,8 @@ fn install_windows_shortcut(shortcut_path: &Path, exe: &Path) -> Result<()> {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let conhost = std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("conhost.exe"))
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from("conhost.exe"));
-
-    let exe_str = exe.to_string_lossy();
-    let arguments = format!("--headless \"{exe_str}\" --serve --service");
+    let (target_path, args) = windows_launch_target(exe);
+    let arguments = args.join(" ");
     let work_dir = exe
         .parent()
         .map(|p| p.to_string_lossy().into_owned())
@@ -217,7 +241,7 @@ fn install_windows_shortcut(shortcut_path: &Path, exe: &Path) -> Result<()> {
          $s.Description = 'Chrome Lens OCR background daemon'; \
          $s.Save()",
         ps_quote(&shortcut_path.to_string_lossy()),
-        ps_quote(&conhost.to_string_lossy()),
+        ps_quote(&target_path.to_string_lossy()),
         ps_quote(&arguments),
         ps_quote(&work_dir),
     );
@@ -483,5 +507,35 @@ mod tests {
         assert_eq!(format_gui_domain("501\n").unwrap(), "gui/501");
         assert!(format_gui_domain("").is_err());
         assert!(format_gui_domain("not-a-uid").is_err());
+    }
+
+    #[test]
+    fn windows_launch_target_prefers_daemon_sibling() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("chrome_lens_ocr_svc_test_{unique}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let exe = dir.join("chrome_lens_ocr.exe");
+        let (fallback_target, fallback_args) = windows_launch_target(&exe);
+        assert!(
+            fallback_target
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with("conhost.exe")
+        );
+        assert_eq!(fallback_args[0], "--headless");
+        assert_eq!(fallback_args[1], format!("\"{}\"", exe.to_string_lossy()));
+        assert_eq!(&fallback_args[2..], ["--serve", "--service"]);
+
+        let daemon = dir.join("chrome_lens_daemon.exe");
+        fs::write(&daemon, b"").unwrap();
+        let (preferred_target, preferred_args) = windows_launch_target(&exe);
+        assert_eq!(preferred_target, daemon);
+        assert_eq!(preferred_args, vec!["--serve", "--service"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
