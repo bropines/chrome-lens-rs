@@ -11,7 +11,7 @@ Prefer Python, full manga/RTL rendering, or feeling like a "clever little sunshi
 
 ## Why Rust
 
-Measured on Windows 11 (x64):
+![chrome-lens-rs vs chrome-lens-py benchmarks](docs/assets/benchmarks.svg)
 
 | Metric | `chrome-lens-py` v4.1.0 | `chrome-lens-rs` v0.7.0 |
 |---|---|---|
@@ -21,28 +21,9 @@ Measured on Windows 11 (x64):
 | Working Set RAM | `67.9 MB` | `11.6 MB` |
 | Cold start | `~5 s` | `< 0.5 s` |
 
-```mermaid
-xychart-beta
-    title "Idle RAM on Windows 11 (MB, lower is better)"
-    x-axis ["Private RAM", "Working Set RAM"]
-    y-axis "MB" 0 --> 75
-    bar [42.8, 67.9]
-    bar [2.8, 11.6]
-```
-
-> Legend: 1st bar = `chrome-lens-py v4.1.0` · 2nd bar = `chrome-lens-rs v0.7.0`
-
 ## Architecture
 
-```mermaid
-flowchart LR
-    A["ShareX / CLI / Scripts"] -->|"POST /v1/ocr/raw"| B["chrome_lens_ocr (HTTP/1.1)"]
-    B --> C["image_processor (JPEG q=40)"]
-    C --> D["prost protobuf request"]
-    D -->|"HTTP/2 + rustls"| E["Google Lens crupload"]
-    E --> D
-    D --> F["text / json / jsonl / hocr / tsv / clipboard"]
-```
+![chrome-lens-rs request pipeline architecture](docs/assets/architecture.svg)
 
 ## Install
 
