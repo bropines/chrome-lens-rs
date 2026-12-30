@@ -300,24 +300,18 @@ fn normalize_config_object(obj: Map<String, Value>) -> Map<String, Value> {
             "retries" => aliases.push(("max_retries", value)),
             "endpoint" => {
                 let normalized = match value {
-                    Value::String(s) => Value::Array(
-                        split_endpoints(&s)
-                            .into_iter()
-                            .map(Value::String)
-                            .collect(),
-                    ),
+                    Value::String(s) => {
+                        Value::Array(split_endpoints(&s).into_iter().map(Value::String).collect())
+                    }
                     other => other,
                 };
                 aliases.push(("endpoints", normalized));
             }
             "endpoints" => {
                 let normalized = match value {
-                    Value::String(s) => Value::Array(
-                        split_endpoints(&s)
-                            .into_iter()
-                            .map(Value::String)
-                            .collect(),
-                    ),
+                    Value::String(s) => {
+                        Value::Array(split_endpoints(&s).into_iter().map(Value::String).collect())
+                    }
                     other => other,
                 };
                 canonical.insert(key, normalized);

@@ -32,12 +32,7 @@ const MAX_HEADERS: usize = 100;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-const ALLOWED_RAW_CONTENT_TYPES: &[&str] = &[
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/bmp",
-];
+const ALLOWED_RAW_CONTENT_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/bmp"];
 
 /// Configuration for [`run_server`].
 #[derive(Clone, Debug)]
@@ -410,9 +405,10 @@ async fn read_http_request(
                 "request headers exceed size limit",
             ));
         }
-        let n = stream.read(&mut chunk).await.map_err(|_| {
-            HttpResponse::error_json(400, "Bad Request", "failed reading request")
-        })?;
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|_| HttpResponse::error_json(400, "Bad Request", "failed reading request"))?;
         if n == 0 {
             return Err(HttpResponse::error_json(
                 400,
@@ -440,9 +436,10 @@ async fn read_http_request(
 
     let content_length = match headers.get("content-length") {
         None => 0usize,
-        Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
-            HttpResponse::error_json(400, "Bad Request", "invalid Content-Length")
-        })?,
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| HttpResponse::error_json(400, "Bad Request", "invalid Content-Length"))?,
     };
 
     if content_length > MAX_BODY_BYTES {
@@ -490,17 +487,21 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-fn parse_request_head(
-    raw: &[u8],
-) -> std::result::Result<(String, String, HashMap<String, String>, HashMap<String, String>), HttpResponse> {
-    let text = std::str::from_utf8(raw).map_err(|_| {
-        HttpResponse::error_json(400, "Bad Request", "headers must be valid UTF-8")
-    })?;
+type ParsedRequestHead = (
+    String,
+    String,
+    HashMap<String, String>,
+    HashMap<String, String>,
+);
+
+fn parse_request_head(raw: &[u8]) -> std::result::Result<ParsedRequestHead, HttpResponse> {
+    let text = std::str::from_utf8(raw)
+        .map_err(|_| HttpResponse::error_json(400, "Bad Request", "headers must be valid UTF-8"))?;
 
     let mut lines = text.split("\r\n");
-    let request_line = lines.next().ok_or_else(|| {
-        HttpResponse::error_json(400, "Bad Request", "missing request line")
-    })?;
+    let request_line = lines
+        .next()
+        .ok_or_else(|| HttpResponse::error_json(400, "Bad Request", "missing request line"))?;
 
     if request_line.len() > MAX_HEADER_LINE_BYTES {
         return Err(HttpResponse::error_json(
@@ -547,9 +548,9 @@ fn parse_request_head(
                 "too many headers",
             ));
         }
-        let (name, value) = line.split_once(':').ok_or_else(|| {
-            HttpResponse::error_json(400, "Bad Request", "malformed header line")
-        })?;
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| HttpResponse::error_json(400, "Bad Request", "malformed header line"))?;
         let key = name.trim().to_ascii_lowercase();
         let val = value.trim().to_owned();
         if key == "transfer-encoding" {
@@ -784,12 +785,7 @@ async fn dispatch(req: HttpRequest, state: &AppState) -> HttpResponse {
 }
 
 fn content_type_essence(header: Option<&str>) -> &str {
-    header
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
+    header.unwrap_or("").split(';').next().unwrap_or("").trim()
 }
 
 fn format_page_text(page: &Page, preserve_line_breaks: bool, use_translation: bool) -> String {
@@ -837,8 +833,10 @@ async fn handle_ocr_raw(req: HttpRequest, state: &AppState) -> HttpResponse {
     if let Some(from) = req.query.get("translate_from").filter(|s| !s.is_empty()) {
         options.source_language = Some(from.clone());
     }
-    let preserve_line_breaks =
-        parse_bool_param(req.query.get("preserve_line_breaks").map(String::as_str), true);
+    let preserve_line_breaks = parse_bool_param(
+        req.query.get("preserve_line_breaks").map(String::as_str),
+        true,
+    );
     let format = req
         .query
         .get("format")
@@ -932,11 +930,7 @@ async fn handle_ocr_json(req: HttpRequest, state: &AppState) -> HttpResponse {
         }
         state.client.scan_path(&path, &options).await
     } else {
-        return HttpResponse::error_json(
-            400,
-            "Bad Request",
-            "provide either image_b64 or image",
-        );
+        return HttpResponse::error_json(400, "Bad Request", "provide either image_b64 or image");
     };
 
     match page_result {
@@ -1043,7 +1037,10 @@ mod tests {
         assert_eq!(path, "/v1/ocr/raw");
         assert_eq!(query.get("translate_to").map(String::as_str), Some("ru"));
         assert_eq!(query.get("format").map(String::as_str), Some("json"));
-        assert_eq!(headers.get("x-request-id").map(String::as_str), Some("id-1"));
+        assert_eq!(
+            headers.get("x-request-id").map(String::as_str),
+            Some("id-1")
+        );
     }
 
     #[tokio::test]
@@ -1083,11 +1080,7 @@ mod tests {
         let (addr, _state) = spawn_test_server(cfg).await;
 
         // 401 without bearer token
-        let unauth = send_raw(
-            addr,
-            "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-        )
-        .await;
+        let unauth = send_raw(addr, "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized\r\n"));
         assert!(unauth.contains("WWW-Authenticate: Bearer realm=\"chrome-lens-py\"\r\n"));
 

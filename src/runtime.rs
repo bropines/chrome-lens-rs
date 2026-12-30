@@ -157,13 +157,13 @@ pub fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let payload = serde_json::to_vec_pretty(value).context("serializing JSON")?;
     let mut suffix = [0u8; 8];
     rand::rng().fill_bytes(&mut suffix);
-    let file_name = path
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("tmp");
+    let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("tmp");
     let tmp_name = format!(
         ".{file_name}.{}.tmp",
-        suffix.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        suffix
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     );
     let tmp_path = parent.join(tmp_name);
 
@@ -292,9 +292,7 @@ pub fn pid_alive(pid: u32) -> bool {
 pub async fn http_health_check(addr: &str) -> bool {
     let result = tokio::time::timeout(HEALTH_TIMEOUT, async {
         let mut stream = TcpStream::connect(addr).await.ok()?;
-        let req = format!(
-            "GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-        );
+        let req = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
         stream.write_all(req.as_bytes()).await.ok()?;
         stream.flush().await.ok()?;
 
@@ -345,7 +343,10 @@ pub async fn send_shutdown(info: &DaemonInfo) -> Result<bool> {
 
     match result {
         Ok(inner) => inner,
-        Err(_) => anyhow::bail!("timed out waiting for shutdown response from {}", info.address),
+        Err(_) => anyhow::bail!(
+            "timed out waiting for shutdown response from {}",
+            info.address
+        ),
     }
 }
 
@@ -360,9 +361,7 @@ pub fn is_loopback_host(host: &str) -> bool {
     if unwrapped.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    unwrapped
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+    unwrapped.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Constant-time byte slice equality comparison.

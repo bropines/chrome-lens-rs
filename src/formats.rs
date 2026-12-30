@@ -302,7 +302,10 @@ fn format_tsv(page: &Page) -> String {
         let par_num = p_idx + 1;
         let (pl, pt, pw, ph) =
             rect_pixels(par.geometry.as_ref(), page.image_width, page.image_height);
-        let _ = writeln!(out, "3\t1\t1\t{par_num}\t0\t0\t{pl}\t{pt}\t{pw}\t{ph}\t-1\t");
+        let _ = writeln!(
+            out,
+            "3\t1\t1\t{par_num}\t0\t0\t{pl}\t{pt}\t{pw}\t{ph}\t-1\t"
+        );
 
         for (l_idx, line) in par.lines.iter().enumerate() {
             let line_num = l_idx + 1;

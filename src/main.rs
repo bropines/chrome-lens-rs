@@ -4,13 +4,17 @@
 //! requests.
 
 mod clipboard;
+#[allow(dead_code)]
 mod config;
 mod formats;
 #[allow(dead_code)]
 mod retry;
+#[allow(dead_code)]
 mod runtime;
 mod server;
+#[allow(dead_code)]
 mod service;
+#[allow(dead_code)]
 mod sharex;
 
 use std::path::PathBuf;
@@ -67,14 +71,25 @@ OCR / translate options:
   -V, --version           Print version and exit
 ";
 
+#[allow(clippy::large_enum_variant)]
 enum Command {
     Version,
     Help,
     Status,
-    Config { show: bool, path_only: bool },
-    Daemon { action: String },
-    Service { action: String },
-    ShareX { port: Option<u16>, mode: String },
+    Config {
+        show: bool,
+        path_only: bool,
+    },
+    Daemon {
+        action: String,
+    },
+    Service {
+        action: String,
+    },
+    ShareX {
+        port: Option<u16>,
+        mode: String,
+    },
     Serve {
         service: bool,
         auto: bool,
@@ -213,10 +228,9 @@ fn parse_args() -> Result<Command, String> {
             "--api-key" => cli_settings.api_key = Some(next_value(&mut argv, "--api-key")?),
             "--format" => {
                 let v = next_value(&mut argv, "--format")?;
-                format = Some(
-                    OutputFormat::parse(&v)
-                        .ok_or_else(|| format!("unknown format {v}; expected text|json|jsonl|oneline|hocr|tsv"))?,
-                );
+                format = Some(OutputFormat::parse(&v).ok_or_else(|| {
+                    format!("unknown format {v}; expected text|json|jsonl|oneline|hocr|tsv")
+                })?);
             }
             "--oneline" => format = Some(OutputFormat::Oneline),
             "-b" | "--output-blocks" => output_blocks = true,
@@ -302,7 +316,9 @@ fn parse_serve_args(mut it: impl Iterator<Item = String>) -> Result<Command, Str
                         .map_err(|_| format!("invalid idle timeout: {v}"))?,
                 );
             }
-            "--config-file" => config_file = Some(PathBuf::from(next_value(&mut it, "--config-file")?)),
+            "--config-file" => {
+                config_file = Some(PathBuf::from(next_value(&mut it, "--config-file")?))
+            }
             "--proxy" => proxy = Some(next_value(&mut it, "--proxy")?),
             "--api-key" => api_key = Some(next_value(&mut it, "--api-key")?),
             "-h" | "--help" => return Ok(Command::Help),
@@ -413,7 +429,11 @@ fn cmd_service(action: &str) -> ExitCode {
                 return ExitCode::FAILURE;
             };
             match runtime::ensure_service_config(None) {
-                Ok(cfg) => println!("service config: port {} ({})", cfg.port, runtime::service_file().display()),
+                Ok(cfg) => println!(
+                    "service config: port {} ({})",
+                    cfg.port,
+                    runtime::service_file().display()
+                ),
                 Err(err) => {
                     eprintln!("chrome_lens_ocr: {err:#}");
                     return ExitCode::FAILURE;
@@ -453,7 +473,9 @@ fn cmd_service(action: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         other => {
-            eprintln!("chrome_lens_ocr: unknown service action '{other}' (expected install|uninstall|status)");
+            eprintln!(
+                "chrome_lens_ocr: unknown service action '{other}' (expected install|uninstall|status)"
+            );
             ExitCode::from(EXIT_USAGE)
         }
     }
@@ -648,7 +670,10 @@ async fn cmd_scan(args: ScanArgs) -> ExitCode {
             Err(err) => {
                 err_count += 1;
                 if fmt == OutputFormat::Oneline {
-                    println!("{}", formats::format_error_oneline(&img, &format!("{err:#}")));
+                    println!(
+                        "{}",
+                        formats::format_error_oneline(&img, &format!("{err:#}"))
+                    );
                 } else {
                     eprintln!("chrome_lens_ocr: {img}: {err:#}");
                 }
@@ -656,10 +681,11 @@ async fn cmd_scan(args: ScanArgs) -> ExitCode {
         }
     }
 
-    if sharex_copy && !clipboard_parts.is_empty() {
-        if let Err(err) = clipboard::copy_text(&clipboard_parts.join("\n")) {
-            eprintln!("chrome_lens_ocr: clipboard error: {err:#}");
-        }
+    if sharex_copy
+        && !clipboard_parts.is_empty()
+        && let Err(err) = clipboard::copy_text(&clipboard_parts.join("\n"))
+    {
+        eprintln!("chrome_lens_ocr: clipboard error: {err:#}");
     }
 
     if err_count == 0 {
@@ -723,7 +749,12 @@ async fn main() -> ExitCode {
             };
             let (final_port, final_token, managed, idle) = if service {
                 match runtime::ensure_service_config(port.or(settings.port)) {
-                    Ok(svc) => (svc.port, Some(token.unwrap_or(svc.token)), Some("service".to_owned()), None),
+                    Ok(svc) => (
+                        svc.port,
+                        Some(token.unwrap_or(svc.token)),
+                        Some("service".to_owned()),
+                        None,
+                    ),
                     Err(err) => {
                         eprintln!("chrome_lens_ocr: {err:#}");
                         return ExitCode::FAILURE;
@@ -734,11 +765,16 @@ async fn main() -> ExitCode {
                     port.unwrap_or(0),
                     Some(token.unwrap_or_else(runtime::generate_token)),
                     Some("auto".to_owned()),
-                    Some(idle_timeout_secs.or(settings.daemon_idle_timeout).unwrap_or(runtime::DEFAULT_IDLE_TIMEOUT_SECS)),
+                    Some(
+                        idle_timeout_secs
+                            .or(settings.daemon_idle_timeout)
+                            .unwrap_or(runtime::DEFAULT_IDLE_TIMEOUT_SECS),
+                    ),
                 )
             } else {
                 (
-                    port.or(settings.port).unwrap_or(runtime::DEFAULT_SERVICE_PORT),
+                    port.or(settings.port)
+                        .unwrap_or(runtime::DEFAULT_SERVICE_PORT),
                     token,
                     None,
                     idle_timeout_secs,

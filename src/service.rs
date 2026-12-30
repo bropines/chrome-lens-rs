@@ -224,10 +224,7 @@ fn install_windows_shortcut(shortcut_path: &Path, exe: &Path) -> Result<()> {
     }
 
     if !shortcut_path.exists() {
-        bail!(
-            "shortcut was not created at {}",
-            shortcut_path.display()
-        );
+        bail!("shortcut was not created at {}", shortcut_path.display());
     }
 
     Ok(())

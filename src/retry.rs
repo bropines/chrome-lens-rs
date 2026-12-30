@@ -168,7 +168,10 @@ mod tests {
     fn parse_retry_after_handles_valid_and_invalid() {
         assert_eq!(parse_retry_after("0"), Some(Duration::ZERO));
         assert_eq!(parse_retry_after("5"), Some(Duration::from_secs(5)));
-        assert_eq!(parse_retry_after(" 2.5 "), Some(Duration::from_millis(2500)));
+        assert_eq!(
+            parse_retry_after(" 2.5 "),
+            Some(Duration::from_millis(2500))
+        );
         assert_eq!(parse_retry_after(""), None);
         assert_eq!(parse_retry_after("   "), None);
         assert_eq!(parse_retry_after("-1"), None);
@@ -196,13 +199,7 @@ mod tests {
             Some(Duration::from_secs(5)),
             |attempt| {
                 calls += 1;
-                async move {
-                    if attempt < 2 {
-                        Err(503)
-                    } else {
-                        Ok("ok")
-                    }
-                }
+                async move { if attempt < 2 { Err(503) } else { Ok("ok") } }
             },
             |status| {
                 if is_retryable_status(*status) {

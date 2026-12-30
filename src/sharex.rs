@@ -201,9 +201,7 @@ fn write_atomic(dest: &Path, data: &[u8]) -> Result<()> {
     }
     let tmp_name = format!(
         ".{}.tmp-{}",
-        dest.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("file"),
+        dest.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
         std::process::id()
     );
     let tmp_path = dest.with_file_name(tmp_name);
@@ -390,7 +388,11 @@ mod tests {
                 }
             ]
         });
-        fs::write(&config_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
+        fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&initial).unwrap(),
+        )
+        .unwrap();
 
         // First patch adds Chrome Lens OCR and creates a backup.
         let returned = patch_uploaders_config(&dir, 8080, "first-token").unwrap();
@@ -424,10 +426,7 @@ mod tests {
         assert_eq!(list2[0]["Name"], "Other Uploader");
         assert_eq!(list2[1]["Name"], UPLOADER_NAME);
         assert_eq!(list2[1]["RequestURL"], "http://127.0.0.1:8081/v1/ocr/raw");
-        assert_eq!(
-            list2[1]["Headers"]["Authorization"],
-            "Bearer second-token"
-        );
+        assert_eq!(list2[1]["Headers"]["Authorization"], "Bearer second-token");
 
         let _ = fs::remove_dir_all(&dir);
     }
