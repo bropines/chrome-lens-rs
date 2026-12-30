@@ -84,7 +84,14 @@ try {
             $shaPath = Join-Path $TempDir $shaAsset.name
             Invoke-WebRequest -Uri $shaAsset.browser_download_url -OutFile $shaPath -Headers $headers
             $expected = ((Get-Content -LiteralPath $shaPath -Raw).Trim() -split "\s+")[0].ToLowerInvariant()
-            $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sha256 = [System.Security.Cryptography.SHA256]::Create()
+            $stream = [System.IO.File]::OpenRead($zipPath)
+            try {
+                $actual = ([System.BitConverter]::ToString($sha256.ComputeHash($stream))).Replace("-", "").ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+                $sha256.Dispose()
+            }
             if ($actual -ne $expected) {
                 throw "SHA-256 verification failed! Expected $expected, got $actual."
             }
@@ -94,7 +101,9 @@ try {
         }
 
         $extractDir = Join-Path $TempDir "extract"
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+        if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractDir)
         $found = Get-ChildItem -Path $extractDir -Filter $ExeName -Recurse | Select-Object -First 1
         if (-not $found) {
             throw "Archive did not contain $ExeName."
